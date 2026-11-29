@@ -1,0 +1,4 @@
+# Bench / preview: perception + UI only. Movement is forced OFF in this mode.
+mode: bench
+camera: {source: 0, width: 640, height: 480, fps: 30, fx: 500.0, fy: 500.0, cx: 320.0, cy: 240.0}  # replace with calibrated values
+range: {known_leader_width_m: null}   # set to the leader's width in metres to enable approximate size-based range

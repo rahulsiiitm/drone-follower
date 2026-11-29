@@ -1,0 +1,9 @@
+# DO NOT FLY from this file until every gate in README section "Verification gates" has passed.
+mode: flight
+flight_reviewed: false              # a human sets this true after review; flight mode refuses to start otherwise
+movement_enabled: false             # turn on only after SITL + bench gates
+mavlink_encoding_verified: false    # set true only after verifying the velocity command in SITL on YOUR firmware
+camera: {source: 0, width: 640, height: 480, fps: 30, fx: 500.0, fy: 500.0, cx: 320.0, cy: 240.0}  # calibrate!
+range: {known_leader_width_m: null}
+controller: {allow_translation: false, desired_separation_m: 3.0, min_standoff_m: 2.0, fwd_max: 0.5}
+mavlink: {device: /dev/ttyTHS1, baud: 57600, target_system: 1, target_component: 1}

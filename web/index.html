@@ -1,0 +1,50 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Follower</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;background:#111;color:#eee}
+#wrap{position:relative;display:inline-block}
+img,canvas{max-width:100vw;display:block}
+canvas{position:absolute;left:0;top:0;cursor:crosshair}
+#bar{padding:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button{padding:10px 14px;font-size:16px}
+#stop{background:#c0392b;color:#fff;border:0}
+#st{padding:8px;font-family:monospace;white-space:pre-wrap}
+</style></head><body>
+<div id="bar">
+ <button id="sel">Select target</button><button id="ok" disabled>Confirm box</button>
+ <button id="follow" disabled>Follow</button><button id="stop">STOP</button>
+</div>
+<div id="wrap"><img id="v" src="/video"><canvas id="c"></canvas></div>
+<div id="st">connecting...</div>
+<script>
+let cid=null, snap=null, rect=null, sess=null, tgt=null, drag=null, last={};
+const $=id=>document.getElementById(id), rid=()=>crypto.randomUUID().slice(0,12);
+const H=()=>({'Content-Type':'application/json','X-Client-Id':cid});
+async function post(p,b){const r=await fetch(p,{method:'POST',headers:H(),body:JSON.stringify(b)});return r.json();}
+(async()=>{const r=await fetch('/hello',{method:'POST'});const j=await r.json();
+ if(!j.ok){$('st').textContent='Another client is controlling this aircraft: '+j.error;return;}
+ cid=j.client_id;
+ const ws=new WebSocket((location.protocol=='https:'?'wss://':'ws://')+location.host+'/events');
+ ws.onmessage=e=>{last=JSON.parse(e.data);$('st').textContent=JSON.stringify(last,null,1);
+  $('follow').disabled=!(last.state==='ready');};
+ setInterval(()=>{if(ws.readyState===1)ws.send('ping:'+cid)},500);})();
+$('sel').onclick=async()=>{ // freeze the exact frame the human will draw on
+ const r=await fetch('/snapshot');snap={id:+r.headers.get('X-Frame-Id'),blob:await r.blob()};
+ const im=new Image();im.onload=()=>{const c=$('c');c.width=$('v').clientWidth;c.height=$('v').clientHeight;
+  c._im=im;draw();};im.src=URL.createObjectURL(snap.blob);rect=null;};
+function draw(){const c=$('c'),x=c.getContext('2d');x.clearRect(0,0,c.width,c.height);
+ if(c._im)x.drawImage(c._im,0,0,c.width,c.height);
+ if(rect){x.strokeStyle='#0f0';x.lineWidth=2;x.strokeRect(rect.x,rect.y,rect.w,rect.h);}}
+const c=$('c');
+c.onmousedown=e=>{if(!c._im)return;drag={x:e.offsetX,y:e.offsetY};};
+c.onmousemove=e=>{if(!drag)return;rect={x:Math.min(drag.x,e.offsetX),y:Math.min(drag.y,e.offsetY),
+ w:Math.abs(e.offsetX-drag.x),h:Math.abs(e.offsetY-drag.y)};draw();};
+c.onmouseup=()=>{drag=null;$('ok').disabled=!(rect&&rect.w>4&&rect.h>4);};
+$('ok').onclick=async()=>{const n=[rect.x/c.width,rect.y/c.height,rect.w/c.width,rect.h/c.height];
+ const j=await post('/target',{request_id:rid(),frame_id:snap.id,rect:n});
+ if(j.ok){sess=j.session_id;tgt=j.target_id;}else alert(j.error||JSON.stringify(j));
+ c._im=null;rect=null;draw();$('ok').disabled=true;};
+$('follow').onclick=async()=>{const j=await post('/follow',{request_id:rid(),session_id:sess,target_id:tgt});
+ if(!j.ok)alert(j.error);};
+$('stop').onclick=()=>post('/stop',{request_id:rid()});
+</script></body></html>

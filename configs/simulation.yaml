@@ -1,0 +1,4 @@
+mode: sim
+movement_enabled: true     # sim only: commands drive the simulated follower
+range: {known_leader_width_m: 0.6}
+controller: {allow_translation: true, desired_separation_m: 3.0, min_standoff_m: 2.0, fwd_max: 1.5}

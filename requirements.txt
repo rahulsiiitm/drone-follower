@@ -1,0 +1,8 @@
+numpy
+opencv-contrib-python-headless>=4.10,<4.13   # contrib build is required for CSRT/KCF trackers
+fastapi
+uvicorn[standard]
+pymavlink
+pyyaml
+pytest
+httpx
