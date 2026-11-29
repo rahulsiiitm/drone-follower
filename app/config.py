@@ -29,8 +29,12 @@ DEFAULTS = {
                    "deadband_m": 0.15, "brake_decel": 0.8, "standoff_margin_m": 0.3, "align_gate_rad": 0.25, "accel": 1.0},
     "supervisor": {"ready_frames": 10, "stale_s": 0.4, "command_expiry_s": 0.3,
                    "client_loss_policy": "hold",   # hold | continue
-                   "client_timeout_s": 2.0, "min_battery_pct": 25.0,
+                   "client_timeout_s": 2.0, "min_battery_pct": 25.0, "engage_min_alt_m": 3.0,
                    "telemetry_stale_s": 1.0, "request_cache": 64},
+    "detector": {"enabled": False, "weights": None, "imgsz": 640, "conf": 0.25, "device": None,
+                 "sync": False,            # True = run inline (sim/tests). False = background worker thread
+                 "min_iou": 0.3, "support_timeout_s": 2.0, "reacquire_radius_frac": 1.5,
+                 "reacquire_min_ncc": 0.5},
     "mavlink": {"device": "udp:127.0.0.1:14550", "baud": 57600,
                 "target_system": 1, "target_component": 1},
     "web": {"host": "0.0.0.0", "port": 8000, "preview_fps": 10, "jpeg_quality": 70},

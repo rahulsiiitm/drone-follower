@@ -56,7 +56,26 @@ class Supervisor:
         if self.state == State.MANUAL:
             self.on_target_cleared()
 
-    def request_follow(self, request_id, session_id, target_id):
+    def preflight(self, telem):
+        """Why Follow may NOT start right now (None = OK). Flow: pilot takes off manually, climbs, then
+        flips the RC switch to GUIDED; only then can Follow be accepted."""
+        if not self.require_fc:
+            return None
+        if telem is None or self.clock() - telem.t_rx > self.s["telemetry_stale_s"]:
+            return "no_telemetry"
+        if not telem.armed:
+            return "not_armed"
+        if telem.mode != "GUIDED":
+            return "switch_to_GUIDED_after_takeoff"
+        if telem.rel_alt_m < self.s["engage_min_alt_m"]:
+            return "below_min_altitude"
+        if not telem.nav_ok:
+            return "no_gps_fix"
+        if telem.battery_pct < self.s["min_battery_pct"]:
+            return "battery_low"
+        return None
+
+    def request_follow(self, request_id, session_id, target_id, telem=None):
         if request_id in self._acks:
             return self._acks[request_id]
         if self.state == State.FOLLOWING and session_id == self.session_id and target_id == self.target_id:
@@ -65,6 +84,9 @@ class Supervisor:
             return self._remember(request_id, {"ok": False, "state": self.state.value, "error": "stale_session_or_target"})
         if self.state != State.READY:
             return self._remember(request_id, {"ok": False, "state": self.state.value, "error": "not_ready:" + self.reason})
+        why = self.preflight(telem)
+        if why:
+            return self._remember(request_id, {"ok": False, "state": self.state.value, "error": "preflight:" + why})
         self.last_client_t = self.clock()
         self._go(State.FOLLOWING, "follow_requested")
         return self._remember(request_id, {"ok": True, "state": self.state.value,
@@ -83,13 +105,14 @@ class Supervisor:
         """Returns (state, action) with action in {'none','hold','follow'}."""
         now = self.clock()
         st = self.state
-        # Independent authority checks first.
-        if self.require_fc and st != State.PREVIEW:
+        # Independent authority checks (flight mode). They only change state while FOLLOWING: before that,
+        # the pilot is simply flying and the software is idle.
+        if self.require_fc and st == State.FOLLOWING:
             if telem is None or now - telem.t_rx > self.s["telemetry_stale_s"]:
                 self._go(State.FAULT, "telemetry_stale"); return self.state, "hold"
-            if telem.rc_override or (telem.armed and telem.mode != "GUIDED"):
-                self._go(State.MANUAL, "rc_override"); return self.state, "none"
-            if st == State.FOLLOWING and (not telem.nav_ok or telem.battery_pct < self.s["min_battery_pct"]):
+            if telem.rc_override or not telem.armed or telem.mode != "GUIDED":
+                self._go(State.MANUAL, "pilot_takeover_or_disarmed"); return self.state, "none"   # never fight the pilot
+            if not telem.nav_ok or telem.battery_pct < self.s["min_battery_pct"]:
                 self._go(State.HOLD, "nav_or_battery"); return self.state, "hold"
         if st == State.MANUAL:
             return st, "none"  # never fight the pilot; leave only via return_to_interface()

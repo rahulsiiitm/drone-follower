@@ -65,6 +65,7 @@ class Telemetry:
     mode: str = ""
     nav_ok: bool = False
     battery_pct: float = 100.0
+    rel_alt_m: float = 0.0  # altitude above home/takeoff point
     rc_override: bool = False  # pilot has taken over (mode left GUIDED or sticks active)
     yaw: float = 0.0
     vn: float = 0.0

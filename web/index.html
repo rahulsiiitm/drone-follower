@@ -12,7 +12,7 @@ button{padding:10px 14px;font-size:16px}
 </style></head><body>
 <div id="bar">
  <button id="sel">Select target</button><button id="ok" disabled>Confirm box</button>
- <button id="follow" disabled>Follow</button><button id="stop">STOP</button>
+ <button id="follow" disabled>Follow</button><button id="stop">STOP</button><button id="clear">Clear target</button>
 </div>
 <div id="wrap"><img id="v" src="/video"><canvas id="c"></canvas></div>
 <div id="st">connecting...</div>
@@ -46,5 +46,6 @@ $('ok').onclick=async()=>{const n=[rect.x/c.width,rect.y/c.height,rect.w/c.width
  c._im=null;rect=null;draw();$('ok').disabled=true;};
 $('follow').onclick=async()=>{const j=await post('/follow',{request_id:rid(),session_id:sess,target_id:tgt});
  if(!j.ok)alert(j.error);};
+$('clear').onclick=()=>post('/clear',{});
 $('stop').onclick=()=>post('/stop',{request_id:rid()});
 </script></body></html>

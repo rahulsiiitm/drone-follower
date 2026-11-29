@@ -210,13 +210,44 @@ def test_client_loss_policy_hold_vs_continue():
     assert st == State.FOLLOWING and action == "follow"
 
 
-def test_flight_mode_rc_override_and_stale_telemetry():
+def flight_sup():
     cfg = load_config(None, {"mode": "flight", "flight_reviewed": True, "range": {"known_leader_width_m": 0.6}})
     clk = Clock(); s = Supervisor(cfg, Recorder(None, clk), clk)
-    s.on_target_selected("S", "T")
-    st, _ = s.update(est(t_last=clk.t), False, None)              # no telemetry at all
-    assert st == State.FAULT
-    s = Supervisor(cfg, Recorder(None, clk), clk); s.on_target_selected("S", "T")
-    tel = Telemetry(t_rx=clk.t, armed=True, mode="LOITER", nav_ok=True)
-    st, action = s.update(est(t_last=clk.t), False, tel)
+    go_ready(s, clk)
+    return s, clk
+
+
+def tel(clk, **kw):
+    base = dict(t_rx=clk.t, armed=True, mode="GUIDED", nav_ok=True, rel_alt_m=8.0, battery_pct=80.0)
+    base.update(kw)
+    return Telemetry(**base)
+
+
+def test_flight_preflight_gates_follow():
+    s, clk = flight_sup()
+    r = lambda i, t: s.request_follow(i, "S", "T", t)
+    assert r("a1", None)["error"] == "preflight:no_telemetry"
+    assert r("a2", tel(clk, armed=False))["error"] == "preflight:not_armed"
+    assert r("a3", tel(clk, mode="LOITER"))["error"] == "preflight:switch_to_GUIDED_after_takeoff"
+    assert r("a4", tel(clk, rel_alt_m=1.0))["error"] == "preflight:below_min_altitude"
+    assert r("a5", tel(clk, nav_ok=False))["error"] == "preflight:no_gps_fix"
+    assert r("a6", tel(clk, battery_pct=10.0))["error"] == "preflight:battery_low"
+    assert r("a7", tel(clk))["ok"] and s.state == State.FOLLOWING
+
+
+def test_pilot_takeover_and_stale_telemetry_while_following():
+    s, clk = flight_sup()
+    assert s.request_follow("a7", "S", "T", tel(clk))["ok"]
+    st, action = s.update(est(t_last=clk.t), False, tel(clk, mode="LOITER"))
     assert st == State.MANUAL and action == "none"                # never fights the pilot
+    s, clk = flight_sup()
+    s.request_follow("a8", "S", "T", tel(clk))
+    clk.t += 5.0
+    st, action = s.update(est(t_last=clk.t), False, tel(clk, t_rx=clk.t - 5.0))
+    assert st == State.FAULT and action == "hold"
+
+
+def test_manual_flying_before_follow_is_not_disturbed():
+    s, clk = flight_sup()
+    st, action = s.update(est(t_last=clk.t), False, tel(clk, mode="LOITER"))
+    assert st == State.READY and action == "none"                 # pilot flying in LOITER: software idle

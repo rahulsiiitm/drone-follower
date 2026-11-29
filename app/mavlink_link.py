@@ -75,6 +75,8 @@ class MavlinkLink(LinkBase):
                     self._t.t_rx = now
                 elif t == "ATTITUDE":
                     self._t.yaw = msg.yaw
+                elif t == "GLOBAL_POSITION_INT":
+                    self._t.rel_alt_m = msg.relative_alt / 1000.0
                 elif t == "LOCAL_POSITION_NED":
                     self._t.vn, self._t.ve, self._t.vd = msg.vx, msg.vy, msg.vz
                 elif t == "SYS_STATUS":

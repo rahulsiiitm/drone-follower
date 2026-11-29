@@ -27,6 +27,14 @@ def _make(kind):
     return f()
 
 
+def iou(a, b):
+    ix = max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = a[2] * a[3] + b[2] * b[3] - inter
+    return inter / union if union > 0 else 0.0
+
+
 def _gray_crop(img, box):
     x, y, w, h = [int(round(v)) for v in box]
     H, W = img.shape[:2]
@@ -80,6 +88,38 @@ class TargetTracker:
 
     def stop(self):
         self.active, self.lost, self._tr, self.last_box, self.target_id, self._ref, self._ref_full = False, False, None, None, None, None, None
+
+    def reinit(self, img, box, refresh_ref=False):
+        """Re-seed CSRT on a corrected box (e.g. from the detector). refresh_ref replaces the identity
+        reference with this (tight) box; done once, because the human's first box is usually loose."""
+        H, W = img.shape[:2]
+        x, y, w, h = [float(v) for v in box]
+        if w < self.min_box or h < self.min_box or x < 0 or y < 0 or x + w > W or y + h > H:
+            return False
+        self._tr = _make(self.kind)
+        self._tr.init(img, tuple(int(round(v)) for v in (x, y, w, h)))
+        self._csrt_w = w
+        self.last_box = (x, y, w, h)
+        self.invalid_run = 0
+        if refresh_ref:
+            self._ref = _patch(img, (x, y, w, h))
+            self._ref_full = _gray_crop(img, (x, y, w, h))
+        return True
+
+    def appearance_ncc(self, img, box):
+        cur, ref = _patch(img, box), self._ref
+        if cur is None or ref is None:
+            return -1.0
+        return float(cv2.matchTemplate(cur, ref, cv2.TM_CCOEFF_NORMED)[0, 0])
+
+    def reacquire(self, img, box, min_ncc):
+        """Resume the SAME target after loss, only if its appearance matches the stored reference."""
+        if not self.active or self.target_id is None or self.appearance_ncc(img, box) < min_ncc:
+            return False
+        if not self.reinit(img, box):
+            return False
+        self.lost = False
+        return True
 
     def _refine(self, img, box):
         """CSRT keeps a (nearly) fixed box size, which freezes size-based range. Re-estimate size by

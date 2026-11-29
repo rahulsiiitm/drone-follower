@@ -3,3 +3,14 @@ __pycache__/
 recordings/*.jsonl
 *.pyc
 .pytest_cache/
+recordings/purdue/
+recordings/*.zip
+recordings/*.mov
+recordings/*.mp4
+datasets/
+runs/
+*.pt
+*.engine
+models/*.engine
+models/*.onnx
+CLAUDE.md

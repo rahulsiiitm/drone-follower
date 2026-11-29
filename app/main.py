@@ -22,6 +22,11 @@ def main():
     src = a.source if a.source is not None else cfg["camera"]["source"]
     if isinstance(src, str) and src.isdigit():
         src = int(src)
+    d = cfg["detector"]
+    if d["enabled"] and not d["weights"]:
+        print("WARNING: detector.enabled but no detector.weights set: running tracker-only (far/small targets will be lost)")
+    if d["enabled"] and d["weights"] and not os.path.exists(d["weights"]):
+        raise SystemExit("detector.weights not found: " + d["weights"])
     rec = Recorder(os.path.join(cfg["log_dir"], time.strftime("run-%Y%m%d-%H%M%S.jsonl")))
     link = MavlinkLink(cfg) if cfg["mode"] == "flight" else DryRunLink()
     rt = Runtime(cfg, link, rec)

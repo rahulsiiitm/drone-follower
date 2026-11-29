@@ -1,0 +1,23 @@
+# On-drone config (Jetson Orin Nano + IMX219 CSI + Pixhawk on TELEM2). Ships SAFE: no movement.
+# Order of bring-up: bench (no props) -> SITL verify -> set flags below -> tethered/field test. See docs/RUNBOOK.md.
+mode: flight
+flight_reviewed: false              # a human sets true after reviewing every gate in README
+movement_enabled: false             # keep false until mavlink_encoding_verified is true AND bench passed
+mavlink_encoding_verified: false    # verify the velocity command in SITL on YOUR firmware first
+camera:
+  source: "nvarguscamerasrc sensor-id=0 ! video/x-raw(memory:NVMM),width=640,height=480,framerate=30/1 ! nvvidconv ! video/x-raw,format=BGRx ! videoconvert ! video/x-raw,format=BGR ! appsink drop=1 max-buffers=1"
+  width: 640
+  height: 480
+  fps: 30
+  fx: 500.0                         # PLACEHOLDER: run tools/calibrate_camera.py and paste real values
+  fy: 500.0
+  cx: 320.0
+  cy: 240.0
+range: {known_leader_width_m: null} # set the leader's real width in metres, or range stays unavailable
+controller: {allow_translation: false, desired_separation_m: 3.0, min_standoff_m: 2.0, fwd_max: 0.5}
+detector:
+  enabled: true
+  weights: models/drone.engine      # TensorRT export from tools/train_detector.py output (best.pt) made ON the Jetson
+  device: 0
+mavlink: {device: /dev/ttyTHS1, baud: 57600, target_system: 1, target_component: 1}
+web: {host: 0.0.0.0, port: 8000}

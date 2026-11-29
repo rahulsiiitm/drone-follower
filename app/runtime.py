@@ -1,6 +1,8 @@
 """Wires capture -> tracker -> estimator -> supervisor -> controller -> link.
 step methods (on_frame / tick) are deterministic and clock-injected, so live threads, replay and the
 simulator all drive the exact same code."""
+import collections
+import math
 import threading
 import time
 import uuid
@@ -8,6 +10,7 @@ import uuid
 from .capture import FrameHistory
 from .config import intrinsics
 from .controller import ImageFollower
+from .detection import DetectorWorker, NullDetector, YoloDetector, best_match
 from .estimation import ImageStateFilter
 from .ranging import KnownSizeRange
 from .supervisor import State, Supervisor
@@ -32,10 +35,85 @@ class Runtime:
         self.frames_processed = 0
         self._selections = {}
         self._stop = threading.Event()
+        d = cfg["detector"]
+        self.det_cfg = d
+        self.detector, self.det_worker = None, None
+        if d["enabled"]:
+            self.detector = YoloDetector(d["weights"], d["imgsz"], d["conf"], d["device"]) if d["weights"] else NullDetector()
+        self.box_hist = collections.OrderedDict()   # frame_id -> tracker box, to compare with delayed detections
+        self._det_t = None                           # last time a detection supported the track
+        self.det_corrections = 0
 
     # ---------- perception ----------
+    def set_detector(self, detector):
+        """Inject a detector (tests, simulation). sync=True in config runs it inline."""
+        self.detector = detector
+
+    def _fuse(self, frame_id, dets, cur):
+        """Compensate for detector delay: compare with the box we had at frame_id, then apply the same
+        correction (shift and scale) to the CURRENT box and re-seed the tracker."""
+        now = self.clock()
+        if self.tracker.active and not self.tracker.lost:
+            bk = self.box_hist.get(frame_id)
+            if bk is None or self.tracker.last_box is None:
+                return
+            d = best_match(dets, bk, self.det_cfg["min_iou"])
+            if d is None:
+                return
+            cb = self.tracker.last_box
+            sw, sh = d[2] / max(bk[2], 1e-6), d[3] / max(bk[3], 1e-6)
+            ncx = cb[0] + cb[2] / 2 + ((d[0] + d[2] / 2) - (bk[0] + bk[2] / 2))
+            ncy = cb[1] + cb[3] / 2 + ((d[1] + d[3] / 2) - (bk[1] + bk[3] / 2))
+            nw, nh = cb[2] * sw, cb[3] * sh
+            H, W = cur.img.shape[:2]
+            nb = (max(0.0, ncx - nw / 2), max(0.0, ncy - nh / 2), nw, nh)
+            nb = (nb[0], nb[1], min(nb[2], W - nb[0]), min(nb[3], H - nb[1]))
+            if self.tracker.reinit(cur.img, nb, refresh_ref=(self.det_corrections == 0)):
+                self._det_t = now
+                self.det_corrections += 1
+        elif self.tracker.active and self.tracker.lost and self.sup.state.value in ("hold", "tracking", "ready"):
+            self._try_reacquire(dets, cur)
+
+    def _try_reacquire(self, dets, cur):
+        est = self.est.estimate(self.clock())
+        lb = self.tracker.last_box
+        if est is None or lb is None:
+            return
+        px, py = est.x_n * self.intr.fx + self.intr.cx, est.y_n * self.intr.fy + self.intr.cy
+        rad = self.det_cfg["reacquire_radius_frac"] * max(lb[2], lb[3]) * 4
+        cands = [d for d in dets if math.hypot(d[0] + d[2] / 2 - px, d[1] + d[3] / 2 - py) <= rad
+                 and 0.5 <= d[2] / max(lb[2], 1e-6) <= 2.0]
+        if len(cands) != 1:        # ambiguous or none: do NOT guess identity
+            return
+        d = cands[0]
+        if self.tracker.reacquire(cur.img, d[:4], self.det_cfg["reacquire_min_ncc"]):
+            self.est.reset()
+            self._det_t = self.clock()
+            self.rec.log("reacquired", box=d[:4])
+
+    def _run_detector(self, frame):
+        if self.detector is None:
+            return
+        if self.det_cfg["sync"]:
+            self._fuse(frame.frame_id, self.detector.detect(frame), frame)
+            return
+        if self.det_worker is None:
+            self.det_worker = DetectorWorker(self.detector)
+        self.det_worker.submit(frame)
+        res = self.det_worker.poll()
+        if res:
+            self._fuse(res[0], res[1], frame)
+
     def _process(self, frame):
         obs = self.tracker.update(frame)
+        if obs.box is not None:
+            self.box_hist[frame.frame_id] = obs.box
+            while len(self.box_hist) > 150:
+                self.box_hist.popitem(last=False)
+        # No detection supporting the track for too long: stop trusting it (CSRT happily follows background).
+        if (self.detector is not None and obs.valid and self._det_t is not None
+                and self.clock() - self._det_t > self.det_cfg["support_timeout_s"]):
+            obs.valid, obs.reason = False, "no_detector_support"
         accepted = self.est.update(obs) if obs.valid else False
         self.last_obs = obs
         self.frames_processed += 1
@@ -47,6 +125,7 @@ class Runtime:
             self.history.add(frame)
             if self.tracker.active:
                 self._process(frame)
+                self._run_detector(frame)
 
     # ---------- selection ----------
     def select_target(self, frame_id, rect_norm, request_id):
@@ -79,6 +158,8 @@ class Runtime:
         self.est.update(self._first_obs(f, box, target_id))
         for fr in self.history.since(frame_id):
             self._process(fr)
+        self._det_t = self.clock()
+        self.box_hist.clear()
         self.sup.on_target_selected(session_id, target_id)
         return {"ok": True, "target_id": target_id, "session_id": session_id}
 
@@ -124,13 +205,15 @@ class Runtime:
 
     def shutdown(self):
         self._stop.set()
+        if self.det_worker:
+            self.det_worker.close()
         self.link.close()
         self.rec.close()
 
     # ---------- api helpers ----------
     def follow(self, request_id, session_id, target_id):
         with self.lock:
-            return self.sup.request_follow(request_id, session_id, target_id)
+            return self.sup.request_follow(request_id, session_id, target_id, self.link.telemetry())
 
     def stop(self, request_id):
         with self.lock:

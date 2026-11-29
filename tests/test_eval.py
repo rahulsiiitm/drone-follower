@@ -36,3 +36,16 @@ def test_evaluate_on_synthetic_clip():
     frames, labels = synth()
     r = evaluate(frames, labels, scale_refine=True)
     assert r["scored_frames"] > 10 and r["success_iou_0.5"] >= 0.8 and not r["declared_lost"]
+
+
+def test_yolo_label_and_zoom_math():
+    import random
+    from tools.prepare_purdue_yolo import yolo_line, zoom_window
+    assert yolo_line((100, 100, 50, 20), 1000, 500) == "0 0.125000 0.220000 0.050000 0.040000"
+    assert yolo_line((-100, -100, 50, 20), 1000, 500) is None            # fully outside
+    assert yolo_line((0, 0, 2, 2), 1000, 500) is None                    # degenerate
+    box = (900.0, 500.0, 30.0, 20.0)
+    win = zoom_window(box, 1920, 1080, random.Random(1))
+    x, y, w, h = win
+    assert 0 <= x and x + w <= 1920 and 0 <= y and y + h <= 1080
+    assert 60 <= 640 * box[2] / w <= 140                                  # drone appears 60-140 px wide after zoom

@@ -114,6 +114,12 @@ def create_app(rt, index_path):
         _auth(x_client_id, request)
         return rt.stop(body.request_id)
 
+    @app.post("/clear")
+    def clear(request: Request, x_client_id: str = Header(default=None)):
+        _auth(x_client_id, request)
+        rt.clear_target()
+        return {"ok": True, "state": rt.sup.state.value}
+
     @app.websocket("/events")
     async def events(ws: WebSocket):
         await ws.accept()

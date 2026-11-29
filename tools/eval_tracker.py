@@ -43,11 +43,26 @@ def read_labels(path, center=False):
     return out
 
 
-def iter_frames(frames_dir=None, video=None):
+def read_labels_mot(path, track_id=None):
+    """MOT format: frame(1-based),id,left,top,w,h,conf,... Picks `track_id`, or the longest track.
+    Returns {0-based frame: (x, y, w, h)} plus the chosen id."""
+    tracks = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            p = line.strip().split(",")
+            if len(p) < 6:
+                continue
+            fr, tid = int(float(p[0])) - 1, int(float(p[1]))
+            tracks.setdefault(tid, {})[fr] = tuple(float(v) for v in p[2:6])
+    tid = track_id if track_id is not None else max(tracks, key=lambda k: len(tracks[k]))
+    return tracks[tid], tid
+
+
+def iter_frames(frames_dir=None, video=None, max_frames=None):
     if video:
         cap = cv2.VideoCapture(video)
         i = 0
-        while True:
+        while max_frames is None or i < max_frames:
             ok, img = cap.read()
             if not ok:
                 break
@@ -59,11 +74,23 @@ def iter_frames(frames_dir=None, video=None):
             yield i, cv2.imread(p)
 
 
+def init_frame(labels, window=30):
+    """Protocol: start on the first labelled frame whose box area is within 30% of the median area of the
+    first `window` labelled frames. A human would draw a tight box; some datasets' first labels are loose."""
+    keys = sorted(labels)[:window]
+    areas = sorted(labels[k][2] * labels[k][3] for k in keys)
+    med = areas[len(areas) // 2]
+    for k in keys:
+        if abs(labels[k][2] * labels[k][3] - med) <= 0.3 * med:
+            return k
+    return keys[0]
+
+
 def evaluate(frames, labels, fps=30.0, scale_refine=True):
     """frames: iterable of (index, BGR image). Initialises on the FIRST labelled frame."""
     cfg = load_config(None, {"tracker": {"scale_refine": scale_refine}})
     tr = TargetTracker(cfg)
-    first = min(labels)
+    first = init_frame(labels)
     ious, invalid, scored, started, n_after = [], 0, 0, False, 0
     for i, img in frames:
         if i < first:
@@ -99,8 +126,20 @@ if __name__ == "__main__":
     ap.add_argument("--center", action="store_true", help="labels are cx,cy,w,h instead of x,y,w,h")
     ap.add_argument("--fps", type=float, default=30.0)
     ap.add_argument("--no-scale-refine", action="store_true")
+    ap.add_argument("--mot", action="store_true", help="labels are MOT format (frame,id,left,top,w,h,...)")
+    ap.add_argument("--track-id", type=int, default=None, help="MOT track to follow (default: longest)")
+    ap.add_argument("--max-frames", type=int, default=None)
     a = ap.parse_args()
     if not (a.frames or a.video):
         ap.error("give --frames DIR or --video FILE")
-    print(json.dumps(evaluate(iter_frames(a.frames, a.video), read_labels(a.labels, a.center), a.fps,
-                              not a.no_scale_refine), indent=2))
+    if a.mot:
+        labels, tid = read_labels_mot(a.labels, a.track_id)
+    else:
+        labels, tid = read_labels(a.labels, a.center), None
+    limit = None
+    if a.max_frames:
+        limit = min(labels) + a.max_frames   # budget counted from the first labelled frame
+        labels = {k: v for k, v in labels.items() if k < limit}
+    res = evaluate(iter_frames(a.frames, a.video, limit), labels, a.fps, not a.no_scale_refine)
+    res.update({"clip": os.path.basename(a.video or a.frames), "track_id": tid})
+    print(json.dumps(res))
