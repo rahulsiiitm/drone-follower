@@ -96,3 +96,19 @@ def test_reacquires_same_target_after_loss_and_needs_new_follow():
         step(rt, clk, bg, i)
     assert not rt.tracker.lost                                     # same target re-found by appearance
     assert rt.sup.state.value != "following"                       # and nothing resumed on its own
+
+
+def test_yolo_detector_only_asks_for_drones():
+    from types import SimpleNamespace as NS
+    from app.detection import YoloDetector
+    seen = {}
+
+    def predict(img, **kw):
+        seen.update(kw)
+        found = [((10.0, 10.0, 30.0, 20.0), 0.9, 0), ((50.0, 50.0, 90.0, 80.0), 0.95, 1)]     # a drone and a bird
+        found = [f for f in found if f[2] in kw.get("classes", (0, 1))]
+        return [NS(boxes=NS(xyxy=np.array([f[0] for f in found]), conf=np.array([f[1] for f in found])))]
+    d = YoloDetector.__new__(YoloDetector)
+    d.model, d.imgsz, d.conf, d.device = NS(predict=predict), 640, 0.25, None
+    assert d.detect(NS(img=None)) == [(10.0, 10.0, 20.0, 10.0, 0.9)]
+    assert seen["classes"] == [0]

@@ -6,6 +6,9 @@ import threading
 from .tracking import iou
 
 
+DRONE_CLASS = 0   # the model also knows birds, aircraft etc.; those must never reach the tracker
+
+
 class Detector:
     def detect(self, frame):
         """Return [(x, y, w, h, conf), ...] in native pixels."""
@@ -24,7 +27,8 @@ class YoloDetector(Detector):
         self.model, self.imgsz, self.conf, self.device = YOLO(weights), imgsz, conf, device
 
     def detect(self, frame):
-        r = self.model.predict(frame.img, imgsz=self.imgsz, conf=self.conf, device=self.device, verbose=False)[0]
+        r = self.model.predict(frame.img, imgsz=self.imgsz, conf=self.conf, device=self.device,
+                               classes=[DRONE_CLASS], verbose=False)[0]
         out = []
         for (x0, y0, x1, y1), c in zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()):
             out.append((x0, y0, x1 - x0, y1 - y0, c))

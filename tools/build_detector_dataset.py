@@ -1,6 +1,6 @@
 """Build the balanced drone / bird / airplane / helicopter / other dataset from Seraphim, MBAOD, AOD-4 and Purdue.
 
-    python -m tools.build_detector_dataset --root datasets --out datasets/drone5
+    python -m tools.build_detector_dataset --root datasets --out datasets/drone5b
 
 Inputs under --root: raw/seraphim (zips), "raw/aod4/AOD 4.zip", extracted/mbaod (clean images + YOLOv8 labels),
 extracted/purdue_* (tools.prepare_purdue_yolo output). Zips are read in place, nothing else is extracted.
@@ -8,6 +8,8 @@ extracted/purdue_* (tools.prepare_purdue_yolo output). Zips are read in place, n
   * near-duplicates are dropped; images whose near-identical twin has a different class are dropped too
   * images from one video, original or clip stay in one split, and any training image that still looks like a
     val/test image is removed (val is cleaned against test the same way)
+  * images whose labelled drone cannot be seen (lost in cloud or haze) are dropped, they only teach false alarms
+  * "far" sheets, 3x3 grids of shrunken images, add tiny birds and aircraft so that tiny does not mean drone
   * each bucket is filled round-robin over videos, so one long video cannot dominate
 """
 import argparse
@@ -32,6 +34,9 @@ SPLITS = {"train": 0.8, "val": 0.1, "test": 0.1}
 QUOTA = {"seraphim/drone": 8500, "mbaod/drone": 4500, "aod4/drone": 1500, "purdue/drone": 3500,
          "bird": 7500, "airplane": 2000, "helicopter": 2000, "other": 2000, "clutter": 1500}
 PURDUE_CLUTTER = 1200
+FAR_SHEETS = 600
+FAR_CELLS = ["bird"] * 5 + ["airplane", "helicopter", "other", "drone"]
+MIN_CONTRAST = 10       # grey levels between a drone and its surroundings; below this it cannot be seen
 
 Rec = collections.namedtuple("Rec", "src where key boxes group")  # where = zip path or "", key = member or file path
 
@@ -135,23 +140,36 @@ def _dhash(g, margin):
 
 
 def hash_chunk(items):
-    """(frame hash, main object hash, file digest) per image, or None if it cannot be decoded."""
+    """(frame hash, main object hash, file digest, drone visibility) per image, or None if it cannot be decoded."""
     cv2.setNumThreads(1)
     out = []
     for where, key, boxes in items:
         raw = read_bytes(where, key)
-        g = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_2)
+        g = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_GRAYSCALE)
         if g is None:
             out.append(None)
             continue
+        seen = visibility(g, boxes)
+        g = cv2.resize(g, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
         obj = np.zeros(256, bool)
         if boxes:
             H, W = g.shape
             _, x, y, w, h = label_vec(boxes)
             r = max(w * W, h * H, 12) * 0.65
             obj = _dhash(g[max(0, int(y * H - r)):int(y * H + r) + 1, max(0, int(x * W - r)):int(x * W + r) + 1], 0)
-        out.append((_dhash(g, 1), obj, hashlib.md5(raw).digest()))
+        out.append((_dhash(g, 1), obj, hashlib.md5(raw).digest(), seen))
     return out
+
+
+def visibility(g, boxes):
+    """Lowest contrast (grey levels) of any drone box against its surroundings; 255 without drones."""
+    H, W = g.shape
+    g, low = cv2.GaussianBlur(g, (3, 3), 0), 255.0
+    for c, x, y, w, h in boxes:
+        if c == 0:
+            cut = lambda k: g[max(0, int((y - h * k) * H)):int((y + h * k) * H) + 1, max(0, int((x - w * k) * W)):int((x + w * k) * W) + 1].astype(np.int16)
+            low = min(low, float(np.percentile(np.abs(cut(0.5) - np.median(cut(1.5))), 95)))
+    return low
 
 
 def label_vec(boxes):
@@ -247,6 +265,31 @@ def write_chunk(job):
     return rows
 
 
+def far_sheet(job):
+    """One 960x960 sheet of nine shrunken images: targets end up a third of their size in a 640 px frame."""
+    out, split, name, recs = job
+    cv2.setNumThreads(1)
+    sheet, lines = np.full((960, 960, 3), 114, np.uint8), []
+    for k, r in enumerate(recs):
+        img = cv2.imdecode(np.frombuffer(read_bytes(r.where, r.key), np.uint8), cv2.IMREAD_COLOR)
+        s = 320 / max(img.shape[:2])
+        img = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)[:320, :320]
+        h, w = img.shape[:2]
+        x0, y0 = k % 3 * 320 + (320 - w) // 2, k // 3 * 320 + (320 - h) // 2
+        sheet[y0:y0 + h, x0:x0 + w] = img
+        lines += ["%d %.6f %.6f %.6f %.6f\n" % (c, (x0 + x * w) / 960, (y0 + y * h) / 960, bw * w / 960, bh * h / 960) for c, x, y, bw, bh in r.boxes]
+    cv2.imwrite(os.path.join(out, "images", split, name + ".jpg"), sheet, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    with open(os.path.join(out, "labels", split, name + ".txt"), "w") as f:
+        f.writelines(lines)
+    return split, name, "far", "far", name, "sheet"
+
+
+def far_ok(boxes):
+    """Targets must stay visible (4 px) after shrinking to a third, and at least one must become small."""
+    side = [max(b[3], b[4]) * 640 for b in boxes]
+    return bool(side) and min(min(b[3], b[4]) * 640 for b in boxes) >= 12 and min(side) <= 72
+
+
 def chunks(seq, n):
     return [seq[i:i + n] for i in range(0, len(seq), n)]
 
@@ -254,7 +297,7 @@ def chunks(seq, n):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="datasets")
-    ap.add_argument("--out", default="datasets/drone5")
+    ap.add_argument("--out", default="datasets/drone5b")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--seraphim-pool", type=int, default=25000, help="random Seraphim images considered")
     ap.add_argument("--scale", type=float, default=1.0, help="shrink every quota (trial builds)")
@@ -291,9 +334,11 @@ def main():
             for a_, b_ in zip(i[same].tolist(), j[same].tolist()):
                 if not dup[a_]:
                     dup[b_] = True
-        gone = dup | conflict | leak
+        unseen = np.array([hs[i][3] < MIN_CONTRAST for i in ok])
+        gone = dup | conflict | leak | unseen
         print("dropped: duplicates", int(dup.sum()), "| label conflicts", int(conflict.sum()),
-              "| too similar to val/test", int((leak & ~dup & ~conflict).sum()), flush=True)
+              "| too similar to val/test", int((leak & ~dup & ~conflict).sum()),
+              "| drone not visible", dict(collections.Counter(recs[i].src for i in np.flatnonzero(unseen))), flush=True)
         pools = collections.defaultdict(list)
         for i, r in enumerate(recs):
             if not gone[i]:
@@ -308,11 +353,19 @@ def main():
         for sp, frac in SPLITS.items():
             for i in pick([i for i in full if split[i] == sp], groups, int(PURDUE_CLUTTER * frac * a.scale), rng):
                 items.append((sp, "clutter_" + hashlib.md5(recs[i].key.encode()).hexdigest()[:12], recs[i], True))
+        far = []
+        for sp, frac in SPLITS.items():
+            cells = {c: [r for s_, _, r, cl in items if s_ == sp and not cl and category(r.boxes) == c and far_ok(r.boxes)] for c in set(FAR_CELLS)}
+            for k in range(int(FAR_SHEETS * frac * a.scale)):
+                pickd = [rng.choice(cells[c]) for c in FAR_CELLS if cells[c]]
+                rng.shuffle(pickd)
+                far.append((a.out, sp, "far_%s_%04d" % (sp, k), pickd))
         for sub in ("images", "labels"):
             for sp in SPLITS:
                 os.makedirs(os.path.join(a.out, sub, sp))
         items.sort(key=lambda t: (t[2].where, t[2].key))
         rows = [r for part in ex.map(write_chunk, [(a.out, c) for c in chunks(items, 100)]) for r in part]
+        rows += ex.map(far_sheet, far, chunksize=8)
     with open(os.path.join(a.out, "manifest.csv"), "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["split", "name", "source", "category", "group", "original"])
