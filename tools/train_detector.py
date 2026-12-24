@@ -1,7 +1,7 @@
 """Train the drone detector. Run this on a machine with a GPU (your RTX 3050 laptop), NOT on the Jetson.
 Setup: requirements-train.txt. Dataset: tools/build_detector_dataset.py.
 
-    python -m tools.train_detector --data datasets/drone5b/drone.yaml
+    python -m tools.train_detector --data datasets/drone5c/drone.yaml
     python -m tools.train_detector --resume runs/detect/drone/weights/last.pt     # after an interruption
 Then measure it:  python -m tools.eval_detector --weights runs/detect/drone/weights/best.pt
 and copy best.pt to the Jetson, where TensorRT is exported (engines are device specific):
@@ -49,7 +49,7 @@ def train_args(a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", default="datasets/drone5b/drone.yaml")
+    ap.add_argument("--data", default="datasets/drone5c/drone.yaml")
     ap.add_argument("--model", default="yolo26s.pt", help="small: about 7 ms per frame on a Jetson Orin Nano Super")
     ap.add_argument("--resume", default=None, help="last.pt of an interrupted run; other options are ignored")
     ap.add_argument("--name", default="drone")

@@ -1,9 +1,9 @@
 """Build the balanced drone / bird / airplane / helicopter / other dataset from Seraphim, MBAOD, AOD-4 and Purdue.
 
-    python -m tools.build_detector_dataset --root datasets --out datasets/drone5b
+    python -m tools.build_detector_dataset --root datasets --out datasets/drone5c
 
 Inputs under --root: raw/seraphim (zips), "raw/aod4/AOD 4.zip", extracted/mbaod (clean images + YOLOv8 labels),
-extracted/purdue_* (tools.prepare_purdue_yolo output). Zips are read in place, nothing else is extracted.
+extracted/purdue_[0-9]* (tools.prepare_purdue_yolo output) and extracted/purdue_tight (tools.tighten_boxes output). Zips are read in place, nothing else is extracted.
   * labels are remapped to CLASSES; images without a target are kept as "clutter" (empty label file)
   * near-duplicates are dropped; images whose near-identical twin has a different class are dropped too
   * images from one video, original or clip stay in one split, and any training image that still looks like a
@@ -115,11 +115,23 @@ def index(root):
     for sp in sorted(os.listdir(base + "/Images")):
         with ThreadPoolExecutor(16) as ex:                # 35k small files: slow one by one on Windows
             recs += ex.map(functools.partial(_mbaod_rec, base, sp), sorted(os.listdir("%s/Images/%s" % (base, sp))))
-    for p in sorted(glob.glob(os.path.join(root, "extracted/purdue_*/images/*/*.jpg"))):
+    return recs + purdue_recs(root, "purdue_tight")
+
+
+def purdue_recs(root, folder):
+    recs = []
+    for p in sorted(glob.glob(os.path.join(root, "extracted", folder, "images/*/*.jpg"))):
         p = p.replace("\\", "/")
         with open(p.replace("/images/", "/labels/")[:-4] + ".txt") as h:
             recs.append(Rec("purdue", "", p, parse_label(h.read(), {0: 0}), group_name("purdue", os.path.basename(p)[:-4])))
     return recs
+
+
+def purdue_frames(root):
+    """Full frames to cut aircraft-free windows from. Only frames whose labels were confirmed by tools.tighten_boxes:
+    if a label misses its aircraft, the "empty" window could contain it."""
+    good = {os.path.basename(r.key) for r in purdue_recs(root, "purdue_tight")}
+    return [r for r in purdue_recs(root, "purdue_[0-9]*") if not r.key.endswith("_zoom.jpg") and os.path.basename(r.key) in good]
 
 
 _zips = {}
@@ -297,7 +309,7 @@ def chunks(seq, n):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="datasets")
-    ap.add_argument("--out", default="datasets/drone5b")
+    ap.add_argument("--out", default="datasets/drone5c")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--seraphim-pool", type=int, default=25000, help="random Seraphim images considered")
     ap.add_argument("--scale", type=float, default=1.0, help="shrink every quota (trial builds)")
@@ -349,10 +361,10 @@ def main():
                 for i in pick(pools[b, sp], groups, int(q * frac * a.scale), rng):
                     r = recs[i]
                     items.append((sp, "%s_%s" % (r.src, hashlib.md5((r.where + r.key).encode()).hexdigest()[:12]), r, False))
-        full = [i for i, r in enumerate(recs) if r.src == "purdue" and not r.key.endswith("_zoom.jpg")]
+        full = purdue_frames(a.root)
         for sp, frac in SPLITS.items():
-            for i in pick([i for i in full if split[i] == sp], groups, int(PURDUE_CLUTTER * frac * a.scale), rng):
-                items.append((sp, "clutter_" + hashlib.md5(recs[i].key.encode()).hexdigest()[:12], recs[i], True))
+            for i in pick([i for i, r in enumerate(full) if purdue_split(r.group) == sp], [r.group for r in full], int(PURDUE_CLUTTER * frac * a.scale), rng):
+                items.append((sp, "clutter_" + hashlib.md5(full[i].key.encode()).hexdigest()[:12], full[i], True))
         far = []
         for sp, frac in SPLITS.items():
             cells = {c: [r for s_, _, r, cl in items if s_ == sp and not cl and category(r.boxes) == c and far_ok(r.boxes)] for c in set(FAR_CELLS)}
