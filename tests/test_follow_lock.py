@@ -57,7 +57,20 @@ def test_quad_seen_from_behind_can_be_selected_and_followed(rig):
     assert good >= 36
 
 
-@pytest.mark.parametrize("size", [(8, 8), (30, 3)])
+def test_distant_drone_with_a_tight_box_is_followed(rig):
+    """The detector draws tight boxes: a far aircraft is about 9 x 4 px."""
+    rt, step, select = rig
+    box = lambda n: (200 + 2 * n, 200 + n, 9, 4)
+    step(0, [box(0)], [box(0)])
+    assert select(0, box(0))["ok"]
+    good = 0
+    for n in range(1, 40):
+        o = step(n, [box(n)], [box(n)])
+        good += o.valid and abs(o.box[0] - box(n)[0]) < 5 and o.box[2] < 16
+    assert good >= 36
+
+
+@pytest.mark.parametrize("size", [(4, 4), (30, 2)])
 def test_specks_are_still_refused(rig, size):
     rt, step, select = rig
     b = (200, 200, *size)

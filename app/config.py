@@ -15,7 +15,8 @@ DEFAULTS = {
     "history_s": 2.0,
     "selection_max_age_s": 1.5,
     "control_hz": 20,
-    "tracker": {"kind": "csrt", "min_box_px": 10, "min_box_short_px": 5, "max_area_ratio": 2.0,
+    "tracker": {"kind": "csrt", "min_box_px": 5, "min_box_short_px": 3,
+                "context_min_px": 14, "refine_min_px": 8, "max_area_ratio": 2.0,
                 "max_jump_frac": 1.5, "min_visible_frac": 0.6, "min_ncc": 0.35, "scale_refine": True,
                 "invalid_frames_to_lose": 8,
                 # lighter than OpenCV's defaults: about a third faster, same tracking on the air-to-air clips

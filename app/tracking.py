@@ -51,7 +51,6 @@ def _gray_crop(img, box):
     return cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
 
 
-MIN_SEED = 14      # CSRT gets at least this many pixels each way: a quad seen from behind is wide but only a few px tall
 SCALE_STEP = 1.03
 SCALES = [SCALE_STEP ** k for k in range(-5, 6)]   # fine geometric grid; sub-step via parabola fit
 
@@ -62,6 +61,8 @@ class TargetTracker:
         self.kind, self.csrt = t["kind"], t.get("csrt")
         self.min_box = t["min_box_px"]              # longest side
         self.min_short = t["min_box_short_px"]
+        self.context_min = t["context_min_px"]          # never look at less than this many px each way
+        self.refine_min = t["refine_min_px"]
         self.max_area_ratio = t["max_area_ratio"]
         self.max_jump = t["max_jump_frac"]
         self.min_visible = t["min_visible_frac"]
@@ -88,7 +89,7 @@ class TargetTracker:
             return False
         self.active, self.lost, self.target_id = True, False, target_id
         self.last_box, self.invalid_run = tuple(float(v) for v in box), 0
-        self._ref = _patch(img, box)
+        self._ref = self._look(img, box)
         self._ref_full = _gray_crop(img, box)
         self._ref_w = float(box[2]); self._csrt_w = float(box[2])
         return True
@@ -97,14 +98,22 @@ class TargetTracker:
         return max(w, h) < self.min_box or min(w, h) < self.min_short
 
     def _seed(self, img, box):
-        """(Re)start CSRT on box, padded to MIN_SEED. The padding is taken off again in _tracked_box."""
-        H, W = img.shape[:2]
+        """(Re)start CSRT on box, a tiny one with some surroundings. They are taken off again in _tracked_box."""
         x, y, w, h = box
-        pw, ph = max(w, MIN_SEED), max(h, MIN_SEED)
-        px, py = min(max(x + w / 2 - pw / 2, 0), W - pw), min(max(y + h / 2 - ph / 2, 0), H - ph)
+        px, py, pw, ph = self._with_context(img, box)
         self._pad = ((x - px) / pw, (y - py) / ph, w / pw, h / ph)
         self._tr = _make(self.kind, self.csrt)
         return self._tr.init(img, tuple(int(round(v)) for v in (px, py, pw, ph))) is not False
+
+    def _with_context(self, img, box):
+        """A tight box around a distant drone is only a few pixels: too little to track or to compare on its own."""
+        H, W = img.shape[:2]
+        x, y, w, h = box
+        pw, ph = max(w, self.context_min), max(h, self.context_min)
+        return min(max(x + w / 2 - pw / 2, 0), W - pw), min(max(y + h / 2 - ph / 2, 0), H - ph), pw, ph
+
+    def _look(self, img, box):
+        return _patch(img, self._with_context(img, box))
 
     def _tracked_box(self, b):
         fx, fy, fw, fh = self._pad
@@ -125,16 +134,16 @@ class TargetTracker:
         self.last_box = (x, y, w, h)
         self.invalid_run = 0
         if refresh_ref:
-            self._ref = _patch(img, (x, y, w, h))
+            self._ref = self._look(img, (x, y, w, h))
             self._ref_full = _gray_crop(img, (x, y, w, h))
         else:       # the detector confirms the target, so let the reference follow a change of attitude
-            cur = _patch(img, (x, y, w, h))
+            cur = self._look(img, (x, y, w, h))
             if cur is not None and self._ref is not None:
                 self._ref = cv2.addWeighted(self._ref, 0.8, cur, 0.2, 0)
         return True
 
     def appearance_ncc(self, img, box):
-        cur, ref = _patch(img, box), self._ref
+        cur, ref = self._look(img, box), self._ref
         if cur is None or ref is None:
             return -1.0
         return float(cv2.matchTemplate(cur, ref, cv2.TM_CCOEFF_NORMED)[0, 0])
@@ -210,7 +219,7 @@ class TargetTracker:
         if not ok:
             return bad("tracker_failed")
         box = self._tracked_box([float(v) for v in box])
-        if self.scale_refine:
+        if self.scale_refine and box[2] >= self.refine_min:      # below that only the detector can tell the size
             box = self._refine(frame.img, box)
         x, y, bw, bh = [float(v) for v in box]
         ix0, iy0, ix1, iy1 = max(x, 0), max(y, 0), min(x + bw, w), min(y + bh, h)
@@ -224,11 +233,11 @@ class TargetTracker:
         if ratio > self.max_area_ratio or ratio < 1.0 / self.max_area_ratio:
             return bad("size_jump", (x, y, bw, bh))
         jump = math.hypot((x + bw / 2) - (px + pw / 2), (y + bh / 2) - (py + ph / 2))
-        if jump > self.max_jump * max(pw, ph):
+        if jump > self.max_jump * max(pw, ph, self.context_min):
             return bad("position_jump", (x, y, bw, bh))
         # Appearance check: CSRT happily follows background after the target vanishes. Compare the
         # box content against a slowly updated reference. Lenient on purpose (attitude changes appearance).
-        cur = _patch(frame.img, (x, y, bw, bh))
+        cur = self._look(frame.img, (x, y, bw, bh))
         if cur is not None and self._ref is not None:
             ncc = float(cv2.matchTemplate(cur, self._ref, cv2.TM_CCOEFF_NORMED)[0, 0])
             if ncc < self.min_ncc:
