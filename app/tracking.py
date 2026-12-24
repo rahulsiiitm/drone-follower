@@ -18,12 +18,19 @@ def _patch(img, box):
     return cv2.resize(g, (32, 32), interpolation=cv2.INTER_AREA)
 
 
-def _make(kind):
+def _make(kind, csrt=None):
     names = {"csrt": "TrackerCSRT_create", "kcf": "TrackerKCF_create", "mil": "TrackerMIL_create"}
     n = names[kind]
     f = getattr(cv2, n, None) or getattr(getattr(cv2, "legacy", None), n, None)
     if f is None:
         raise RuntimeError("OpenCV build lacks %s (install opencv-contrib-python)" % n)
+    if kind == "csrt" and csrt:
+        p = cv2.TrackerCSRT_Params()
+        for k, v in csrt.items():
+            if not hasattr(p, k):
+                raise ValueError("unknown tracker.csrt setting: " + k)
+            setattr(p, k, v)
+        return f(p)
     return f()
 
 
@@ -44,6 +51,7 @@ def _gray_crop(img, box):
     return cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
 
 
+MIN_SEED = 14      # CSRT gets at least this many pixels each way: a quad seen from behind is wide but only a few px tall
 SCALE_STEP = 1.03
 SCALES = [SCALE_STEP ** k for k in range(-5, 6)]   # fine geometric grid; sub-step via parabola fit
 
@@ -51,8 +59,9 @@ SCALES = [SCALE_STEP ** k for k in range(-5, 6)]   # fine geometric grid; sub-st
 class TargetTracker:
     def __init__(self, cfg):
         t = cfg["tracker"]
-        self.kind = t["kind"]
-        self.min_box = t["min_box_px"]
+        self.kind, self.csrt = t["kind"], t.get("csrt")
+        self.min_box = t["min_box_px"]              # longest side
+        self.min_short = t["min_box_short_px"]
         self.max_area_ratio = t["max_area_ratio"]
         self.max_jump = t["max_jump_frac"]
         self.min_visible = t["min_visible_frac"]
@@ -73,11 +82,9 @@ class TargetTracker:
     def start(self, img, box, target_id):
         h, w = img.shape[:2]
         x, y, bw, bh = box
-        if bw < self.min_box or bh < self.min_box or x < 0 or y < 0 or x + bw > w or y + bh > h:
+        if self._too_small(bw, bh) or x < 0 or y < 0 or x + bw > w or y + bh > h:
             return False
-        self._tr = _make(self.kind)
-        ok = self._tr.init(img, tuple(int(round(v)) for v in box))
-        if ok is False:
+        if not self._seed(img, box):
             return False
         self.active, self.lost, self.target_id = True, False, target_id
         self.last_box, self.invalid_run = tuple(float(v) for v in box), 0
@@ -85,6 +92,23 @@ class TargetTracker:
         self._ref_full = _gray_crop(img, box)
         self._ref_w = float(box[2]); self._csrt_w = float(box[2])
         return True
+
+    def _too_small(self, w, h):
+        return max(w, h) < self.min_box or min(w, h) < self.min_short
+
+    def _seed(self, img, box):
+        """(Re)start CSRT on box, padded to MIN_SEED. The padding is taken off again in _tracked_box."""
+        H, W = img.shape[:2]
+        x, y, w, h = box
+        pw, ph = max(w, MIN_SEED), max(h, MIN_SEED)
+        px, py = min(max(x + w / 2 - pw / 2, 0), W - pw), min(max(y + h / 2 - ph / 2, 0), H - ph)
+        self._pad = ((x - px) / pw, (y - py) / ph, w / pw, h / ph)
+        self._tr = _make(self.kind, self.csrt)
+        return self._tr.init(img, tuple(int(round(v)) for v in (px, py, pw, ph))) is not False
+
+    def _tracked_box(self, b):
+        fx, fy, fw, fh = self._pad
+        return [b[0] + fx * b[2], b[1] + fy * b[3], fw * b[2], fh * b[3]]
 
     def stop(self):
         self.active, self.lost, self._tr, self.last_box, self.target_id, self._ref, self._ref_full = False, False, None, None, None, None, None
@@ -94,16 +118,19 @@ class TargetTracker:
         reference with this (tight) box; done once, because the human's first box is usually loose."""
         H, W = img.shape[:2]
         x, y, w, h = [float(v) for v in box]
-        if w < self.min_box or h < self.min_box or x < 0 or y < 0 or x + w > W or y + h > H:
+        if self._too_small(w, h) or x < 0 or y < 0 or x + w > W or y + h > H:
             return False
-        self._tr = _make(self.kind)
-        self._tr.init(img, tuple(int(round(v)) for v in (x, y, w, h)))
+        self._seed(img, (x, y, w, h))
         self._csrt_w = w
         self.last_box = (x, y, w, h)
         self.invalid_run = 0
         if refresh_ref:
             self._ref = _patch(img, (x, y, w, h))
             self._ref_full = _gray_crop(img, (x, y, w, h))
+        else:       # the detector confirms the target, so let the reference follow a change of attitude
+            cur = _patch(img, (x, y, w, h))
+            if cur is not None and self._ref is not None:
+                self._ref = cv2.addWeighted(self._ref, 0.8, cur, 0.2, 0)
         return True
 
     def appearance_ncc(self, img, box):
@@ -133,7 +160,7 @@ class TargetTracker:
         scores, locs = [], []
         for sc in SCALES:
             tw, th = int(round(w * sc)), int(round(w * sc * rh / rw))
-            ok = 8 <= tw <= W and 6 <= th <= H
+            ok = 8 <= tw <= W and 4 <= th <= H
             if ok:
                 tpl = cv2.resize(self._ref_full, (tw, th), interpolation=cv2.INTER_AREA)
                 pad = int(0.25 * tw) + 2
@@ -161,10 +188,7 @@ class TargetTracker:
         nx, ny = 0.5 * (cx + bx), 0.5 * (cy + by)
         new = (nx - nw / 2, ny - nh / 2, nw, nh)
         if abs(math.log(nw / self._csrt_w)) > 0.12:   # CSRT template size drifted: re-init to the refined box
-            ib = tuple(int(round(v)) for v in new)
-            if ib[0] >= 0 and ib[1] >= 0 and ib[0] + ib[2] <= W and ib[1] + ib[3] <= H:
-                self._tr = _make(self.kind)
-                self._tr.init(img, ib)
+            if new[0] >= 0 and new[1] >= 0 and new[0] + nw <= W and new[1] + nh <= H and self._seed(img, new):
                 self._csrt_w = nw
         if score > 0.8:   # slowly adapt the full-res reference to attitude/lighting changes
             cur = _gray_crop(img, new)
@@ -185,12 +209,13 @@ class TargetTracker:
         ok, box = self._tr.update(frame.img)
         if not ok:
             return bad("tracker_failed")
+        box = self._tracked_box([float(v) for v in box])
         if self.scale_refine:
-            box = self._refine(frame.img, [float(v) for v in box])
+            box = self._refine(frame.img, box)
         x, y, bw, bh = [float(v) for v in box]
         ix0, iy0, ix1, iy1 = max(x, 0), max(y, 0), min(x + bw, w), min(y + bh, h)
         vis = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0) / max(bw * bh, 1e-6)
-        if bw < self.min_box or bh < self.min_box:
+        if self._too_small(bw, bh):
             return bad("too_small", (x, y, bw, bh))
         if vis < self.min_visible:
             return bad("mostly_outside", (x, y, bw, bh))

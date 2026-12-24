@@ -15,7 +15,7 @@ from .estimation import ImageStateFilter
 from .ranging import KnownSizeRange
 from .supervisor import State, Supervisor
 from .tracking import TargetTracker
-from .types import MotionRequest
+from .types import MotionRequest, Observation
 
 
 class Runtime:
@@ -54,6 +54,9 @@ class Runtime:
         correction (shift and scale) to the CURRENT box and re-seed the tracker."""
         now = self.clock()
         if self.tracker.active and not self.tracker.lost:
+            if self.tracker.invalid_run > 0:       # last_box is older than this frame: no base for a correction
+                self._recover(frame_id, dets, cur)
+                return
             bk = self.box_hist.get(frame_id)
             if bk is None or self.tracker.last_box is None:
                 return
@@ -72,12 +75,40 @@ class Runtime:
                 self._det_t = now
                 self.det_corrections += 1
         elif self.tracker.active and self.tracker.lost and self.sup.state.value in ("hold", "tracking", "ready"):
-            self._try_reacquire(dets, cur)
+            if not self._recover(frame_id, dets, cur):
+                self._try_reacquire(dets, cur)
+
+    def _recover(self, frame_id, dets, cur):
+        """The tracker slipped a moment ago but the detector sees exactly one drone of about the right size where the
+        target should be: re-seed there. After recover_s only the stricter _try_reacquire applies. The supervisor is
+        not told anything: if it already went to Hold, following still needs a new command."""
+        c, seen, lb = self.det_cfg, self.history.get(frame_id), self.tracker.last_box
+        if seen is None or lb is None or self.est.t_last_obs is None or cur.t_capture - self.est.t_last_obs > c["recover_s"]:
+            return False
+        then, now = self.est.estimate(seen.t_capture), self.est.estimate(cur.t_capture)
+        px, py = then.x_n * self.intr.fx + self.intr.cx, then.y_n * self.intr.fy + self.intr.cy
+        rad = max(c["recover_radius_frac"] * max(lb[2], lb[3]), c["recover_radius_min_px"])
+        near = [d for d in dets if math.hypot(d[0] + d[2] / 2 - px, d[1] + d[3] / 2 - py) <= rad]
+        if len(near) != 1 or not 0.5 <= near[0][2] / max(lb[2], 1e-6) <= 2.0:
+            return False
+        x, y, w, h = near[0][:4]                                   # moved on by the predicted motion since that frame
+        x, y = x + (now.x_n - then.x_n) * self.intr.fx, y + (now.y_n - then.y_n) * self.intr.fy
+        H, W = cur.img.shape[:2]
+        x, y = max(0.0, x), max(0.0, y)
+        box = (x, y, min(w, W - x), min(h, H - y))
+        if not self.tracker.reacquire(cur.img, box, c["recover_min_ncc"]):
+            return False
+        self.est.reset()
+        obs = Observation(cur.frame_id, cur.t_capture, self.tracker.target_id, box, True, "recovered")
+        self.est.update(obs)
+        self.last_obs, self.box_hist[cur.frame_id], self._det_t = obs, box, self.clock()
+        self.rec.log("recovered", box=box)
+        return True
 
     def _try_reacquire(self, dets, cur):
         est = self.est.estimate(self.clock())
         lb = self.tracker.last_box
-        if est is None or lb is None:
+        if est is None or lb is None or len(dets) != 1:   # several drones in view: the operator must pick again
             return
         px, py = est.x_n * self.intr.fx + self.intr.cx, est.y_n * self.intr.fy + self.intr.cy
         rad = self.det_cfg["reacquire_radius_frac"] * max(lb[2], lb[3]) * 4
@@ -106,7 +137,7 @@ class Runtime:
 
     def _process(self, frame):
         obs = self.tracker.update(frame)
-        if obs.box is not None:
+        if obs.valid and obs.box is not None:      # a rejected box must never scale a correction
             self.box_hist[frame.frame_id] = obs.box
             while len(self.box_hist) > 150:
                 self.box_hist.popitem(last=False)
@@ -164,7 +195,6 @@ class Runtime:
         return {"ok": True, "target_id": target_id, "session_id": session_id}
 
     def _first_obs(self, f, box, target_id):
-        from .types import Observation
         return Observation(f.frame_id, f.t_capture, target_id, box, True, "selected")
 
     def clear_target(self):
