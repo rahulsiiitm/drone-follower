@@ -1,4 +1,5 @@
 import math
+import os
 
 import pytest
 
@@ -47,6 +48,18 @@ def test_flight_requires_review_and_verified_encoding():
 
 def test_bench_forces_movement_off():
     assert load_config(None, {"mode": "bench", "movement_enabled": True})["movement_enabled"] is False
+
+
+def test_bench_config_is_the_flight_config_without_movement():
+    folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs")
+    with pytest.raises(ValueError):                                # the flight config still needs the review
+        load_config(os.path.join(folder, "jetson.yaml"))
+    flight = load_config(os.path.join(folder, "jetson.yaml"), {"flight_reviewed": True})
+    assert not (flight["movement_enabled"] or flight["mavlink_encoding_verified"] or flight["controller"]["allow_translation"])
+    bench = load_config(os.path.join(folder, "jetson-bench.yaml"), {"movement_enabled": True, "mavlink_encoding_verified": True})
+    assert bench["mode"] == "bench" and bench["mavlink"]["connect"] and bench["movement_enabled"] is False
+    for part in ("camera", "range", "controller", "detector", "video"):
+        assert bench[part] == flight[part]
 
 
 def test_separation_below_min_standoff_rejected():

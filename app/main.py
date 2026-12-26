@@ -5,11 +5,12 @@ import time
 
 import uvicorn
 
-from .capture import CaptureService
+from .capture import CaptureService, opencv_problems
 from .config import load_config
 from .mavlink_link import DryRunLink, MavlinkLink
-from .recorder import Recorder
+from .recorder import Recorder, VideoRecorder
 from .runtime import Runtime
+from .search import settings as search_settings
 from .web import create_app
 
 
@@ -27,9 +28,17 @@ def main():
         print("WARNING: detector.enabled but no detector.weights set: running tracker-only (far/small targets will be lost)")
     if d["enabled"] and d["weights"] and not os.path.exists(d["weights"]):
         raise SystemExit("detector.weights not found: " + d["weights"])
-    rec = Recorder(os.path.join(cfg["log_dir"], time.strftime("run-%Y%m%d-%H%M%S.jsonl")))
-    link = MavlinkLink(cfg) if cfg["mode"] == "flight" else DryRunLink()
+    s = search_settings(cfg)
+    if d["enabled"] and s["enabled"] and s["weights"] and not os.path.exists(s["weights"]):
+        raise SystemExit("search.weights not found: " + s["weights"])
+    for problem in opencv_problems(src):
+        raise SystemExit(problem)
+    run = os.path.join(cfg["log_dir"], time.strftime("run-%Y%m%d-%H%M%S"))
+    rec = Recorder(run + ".jsonl")
+    link = MavlinkLink(cfg) if cfg["mode"] == "flight" or cfg["mavlink"]["connect"] else DryRunLink()
     rt = Runtime(cfg, link, rec)
+    if cfg["video"]["record"]:
+        rt.video = VideoRecorder(run + ".mjpeg", rec, cfg["video"]["jpeg_quality"], cfg["video"]["min_free_gb"])
     cam = CaptureService(src, rt.on_frame, cfg["camera"]["width"], cfg["camera"]["height"], cfg["camera"]["fps"])
     cam.start()
     rt.start_control_thread()

@@ -17,6 +17,16 @@ class TargetReq(BaseModel):
     rect: list[float] = Field(min_length=4, max_length=4)  # x, y, w, h normalized to the native frame
 
 
+class PickReq(BaseModel):
+    request_id: str = Field(min_length=4, max_length=64)
+    candidate_id: int
+    t_shown: float                 # t_seen of this drone in the status the human saw
+
+
+class AutoReq(BaseModel):
+    on: bool
+
+
 class FollowReq(BaseModel):
     request_id: str = Field(min_length=4, max_length=64)
     session_id: str
@@ -69,13 +79,15 @@ def create_app(rt, index_path):
         return buf.tobytes()
 
     @app.get("/snapshot")
-    def snapshot():
-        f = rt.history.latest()
+    def snapshot(x_client_id: str = Header(default=None)):
+        """The picture to draw a box on. For the client in control, those that follow are kept until the box is confirmed."""
+        f = rt.freeze() if x_client_id and x_client_id == client["id"] else rt.history.latest()
         if f is None:
             raise HTTPException(503, "no frame yet")
         h, w = f.img.shape[:2]
         return Response(_jpeg(f.img), media_type="image/jpeg",
                         headers={"X-Frame-Id": str(f.frame_id), "X-Frame-W": str(w), "X-Frame-H": str(h),
+                                 "X-Keep-S": str(rt.cfg["selection_max_age_s"]),
                                  "Access-Control-Expose-Headers": "X-Frame-Id,X-Frame-W,X-Frame-H"})
 
     @app.get("/video")
@@ -87,7 +99,7 @@ def create_app(rt, index_path):
                 f = rt.history.latest()
                 if f is not None and f.frame_id != last:
                     last = f.frame_id
-                    box = rt.last_obs.box if rt.last_obs and rt.last_obs.valid else None
+                    box = rt.shown_box()
                     yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + _jpeg(f.img, box) + b"\r\n"
                 await asyncio.sleep(period)
         return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame")
@@ -97,10 +109,26 @@ def create_app(rt, index_path):
         _touch(x_client_id)
         return rt.status()
 
+    @app.post("/unfreeze")
+    def unfreeze(request: Request, x_client_id: str = Header(default=None)):
+        _auth(x_client_id, request)
+        rt.unfreeze()
+        return {"ok": True}
+
     @app.post("/target")
     def target(body: TargetReq, request: Request, x_client_id: str = Header(default=None)):
         _auth(x_client_id, request)
         return rt.select_target(body.frame_id, tuple(body.rect), body.request_id)
+
+    @app.post("/pick")
+    def pick(body: PickReq, request: Request, x_client_id: str = Header(default=None)):
+        _auth(x_client_id, request)
+        return rt.pick_target(body.candidate_id, body.t_shown, body.request_id)
+
+    @app.post("/auto")
+    def auto(body: AutoReq, request: Request, x_client_id: str = Header(default=None)):
+        _auth(x_client_id, request)
+        return rt.set_auto_lock(body.on)
 
     @app.post("/follow")
     def follow(body: FollowReq, request: Request, x_client_id: str = Header(default=None)):

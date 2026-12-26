@@ -114,7 +114,7 @@ def main():
     ap.add_argument("--weights", required=True)
     ap.add_argument("--data", default="datasets/drone5c", help="folder made by tools.build_detector_dataset")
     ap.add_argument("--split", default="test", choices=("val", "test"))
-    ap.add_argument("--conf", type=float, default=0.25, help="threshold for the detailed tables (app default 0.25)")
+    ap.add_argument("--conf", type=float, default=0.35, help="threshold for the detailed tables (app default 0.35)")
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--device", default="0")
     ap.add_argument("--limit", type=int, default=0, help="random subset of images (quick check)")

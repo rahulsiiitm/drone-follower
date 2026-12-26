@@ -8,17 +8,20 @@ canvas{position:absolute;left:0;top:0;cursor:crosshair}
 #bar{padding:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 button{padding:10px 14px;font-size:16px}
 #stop{background:#c0392b;color:#fff;border:0}
+#msg{padding:6px 10px;font-size:16px}
 #st{padding:8px;font-family:monospace;white-space:pre-wrap}
 </style></head><body>
 <div id="bar">
  <button id="sel">Select target</button><button id="ok" disabled>Confirm box</button>
  <button id="follow" disabled>Follow</button><button id="stop">STOP</button><button id="clear">Clear target</button>
+ <button id="auto">Auto lock: ?</button><span id="msg"></span>
 </div>
 <div id="wrap"><img id="v" src="/video"><canvas id="c"></canvas></div>
 <div id="st">connecting...</div>
 <script>
-let cid=null, snap=null, rect=null, sess=null, tgt=null, drag=null, last={};
-const $=id=>document.getElementById(id), rid=()=>crypto.randomUUID().slice(0,12);
+let cid=null, snap=null, rect=null, sess=null, tgt=null, drag=null, last={}, busy=0, note=null;
+const $=id=>document.getElementById(id), // not crypto.randomUUID: browsers offer it on https and localhost only, and this page is opened over plain http
+ rid=()=>Array.from(crypto.getRandomValues(new Uint8Array(6)),b=>b.toString(16).padStart(2,'0')).join('');
 const H=()=>({'Content-Type':'application/json','X-Client-Id':cid});
 async function post(p,b){const r=await fetch(p,{method:'POST',headers:H(),body:JSON.stringify(b)});return r.json();}
 (async()=>{const r=await fetch('/hello',{method:'POST'});const j=await r.json();
@@ -26,26 +29,67 @@ async function post(p,b){const r=await fetch(p,{method:'POST',headers:H(),body:J
  cid=j.client_id;
  const ws=new WebSocket((location.protocol=='https:'?'wss://':'ws://')+location.host+'/events');
  ws.onmessage=e=>{last=JSON.parse(e.data);$('st').textContent=JSON.stringify(last,null,1);
-  $('follow').disabled=!(last.state==='ready');};
+  $('follow').disabled=!(last.state==='ready');
+  if(last.session_id){sess=last.session_id;tgt=last.target_id;} // also of a target that was locked automatically
+  eye();};
  setInterval(()=>{if(ws.readyState===1)ws.send('ping:'+cid)},500);})();
-$('sel').onclick=async()=>{ // freeze the exact frame the human will draw on
- const r=await fetch('/snapshot');snap={id:+r.headers.get('X-Frame-Id'),blob:await r.blob()};
- const im=new Image();im.onload=()=>{const c=$('c');c.width=$('v').clientWidth;c.height=$('v').clientHeight;
-  c._im=im;draw();};im.src=URL.createObjectURL(snap.blob);rect=null;};
+const say=t=>{note={t,until:Date.now()+8000};$('msg').textContent=t;}; // stays for a while; alert() would stop the pings to the drone
+const ERR={target_lost_since_that_picture_select_again:'The drone was lost between your picture and now. Select it again.',
+ no_drone_recognized_in_the_box:'No drone recognized in that box. Draw it closely around the drone.',
+ locking_on_takes_too_long_select_again:'Locking on took too long. Select it again.',
+ frame_not_in_history_reselect:'That picture is too old. Select again.',
+ detector_starting_try_again:'The detector is still starting. Try again in a moment.',
+ tracker_init_failed_box_too_small_or_outside:'That box is too small.',
+ locking_on_failed:'Locking on failed. Select it again.',
+ drone_not_in_view_pick_again:'That drone is no longer in view. Tap it again.',
+ drone_may_have_changed_pick_again:'That mark may be on another drone by now. Tap it again.'};
+function live(){c._im=null;rect=drag=null;$('sel').textContent='Select target';$('ok').disabled=true;c.style.touchAction='';draw();}
+$('sel').onclick=async()=>{ // freeze the exact frame the human will draw on; the drone keeps all pictures from then on
+ if(c._im){live();post('/unfreeze',{});return;}
+ const r=await fetch('/snapshot',{headers:{'X-Client-Id':cid}});if(!r.ok){say('No picture yet');return;}
+ snap={id:+r.headers.get('X-Frame-Id'),until:Date.now()+1000*r.headers.get('X-Keep-S')-1000};
+ const im=new Image();im.onload=()=>{c.width=$('v').clientWidth;c.height=$('v').clientHeight;c._im=im;rect=null;
+  $('sel').textContent='Back to live';c.style.touchAction='none';draw();};im.src=URL.createObjectURL(await r.blob());};
+const WORDS={off:'No automatic search: draw a box',starting:'Detector is starting, please wait',searching:'Searching for drones',
+ locked:'Locked',unsure:'Lock not sure',lost:'Target lost: tap a drone to lock again'};
+let marks=[];
+function eye(){const e=last.eye;if(!e)return;
+ if($('c')._im&&Date.now()>snap.until){live();post('/unfreeze',{});say(ERR.frame_not_in_history_reselect);}
+ // found drones over the live picture: green = confirmed, dashed = only possible
+ $('auto').textContent='Auto lock: '+(e.auto_lock?'on':'off');
+ const n=e.candidates.filter(k=>k.confirmed).length;
+ $('msg').textContent=$('c')._im?'Draw a box closely around the drone, then confirm ('+Math.ceil((snap.until-Date.now())/1000)+' s left)':busy?'Locking on the drone in your box...':note&&Date.now()<note.until?note.t:
+  (WORDS[e.state]||e.state)+(e.state==='searching'&&n?': '+n+' found, tap one to lock':'')+(e.detector_error?' | DETECTOR ERROR: '+e.detector_error:'');
+ const c=$('c'),v=$('v');if(c._im)return; // a frozen picture is being drawn on
+ if(c.width!==v.clientWidth||c.height!==v.clientHeight){c.width=v.clientWidth;c.height=v.clientHeight;}
+ const x=c.getContext('2d');x.clearRect(0,0,c.width,c.height);marks=[];if(!e.picture)return;
+ const fx=c.width/e.picture[0],fy=c.height/e.picture[1];
+ for(const k of e.candidates){const [a,b,w,h]=k.box,m={id:k.id,t:k.t_seen,x:a*fx,y:b*fy,w:w*fx,h:h*fy};marks.push(m);
+  x.strokeStyle=k.confirmed?'#0f0':'#fc0';x.fillStyle=x.strokeStyle;x.lineWidth=2;x.setLineDash(k.confirmed?[]:[5,4]);
+  x.strokeRect(m.x-4,m.y-4,m.w+8,m.h+8);x.font='14px system-ui';
+  x.fillText((k.confirmed?'drone ':'possible ')+k.id+'  '+Math.round(k.score*100)+'%',m.x-4,m.y-10);}
+ x.setLineDash([]);}
+async function pick(px,py){ // the nearest mark, with room for a finger
+ let best=null,far=1e9;for(const m of marks){const dx=Math.max(m.x-px,0,px-m.x-m.w),dy=Math.max(m.y-py,0,py-m.y-m.h),d=Math.hypot(dx,dy);if(d<far){far=d;best=m;}}
+ if(!best||far>25)return;
+ const j=await post('/pick',{request_id:rid(),candidate_id:best.id,t_shown:best.t});
+ if(j.ok){sess=j.session_id;tgt=j.target_id;}else say(ERR[j.error]||j.error||JSON.stringify(j));}
 function draw(){const c=$('c'),x=c.getContext('2d');x.clearRect(0,0,c.width,c.height);
  if(c._im)x.drawImage(c._im,0,0,c.width,c.height);
  if(rect){x.strokeStyle='#0f0';x.lineWidth=2;x.strokeRect(rect.x,rect.y,rect.w,rect.h);}}
 const c=$('c');
-c.onmousedown=e=>{if(!c._im)return;drag={x:e.offsetX,y:e.offsetY};};
-c.onmousemove=e=>{if(!drag)return;rect={x:Math.min(drag.x,e.offsetX),y:Math.min(drag.y,e.offsetY),
- w:Math.abs(e.offsetX-drag.x),h:Math.abs(e.offsetY-drag.y)};draw();};
-c.onmouseup=()=>{drag=null;$('ok').disabled=!(rect&&rect.w>4&&rect.h>4);};
+const at=e=>{const r=c.getBoundingClientRect();return{x:Math.min(Math.max(e.clientX-r.left,0),c.width),y:Math.min(Math.max(e.clientY-r.top,0),c.height)};};
+c.onclick=e=>{if(!c._im){const p=at(e);pick(p.x,p.y);}};
+c.onpointerdown=e=>{if(!c._im)return;c.setPointerCapture(e.pointerId);drag=at(e);}; // mouse, pen or finger, also when it leaves the picture
+c.onpointermove=e=>{if(!drag)return;const p=at(e);rect={x:Math.min(drag.x,p.x),y:Math.min(drag.y,p.y),w:Math.abs(p.x-drag.x),h:Math.abs(p.y-drag.y)};draw();};
+c.onpointerup=c.onpointercancel=()=>{if(!drag)return;drag=null;$('ok').disabled=!(rect&&rect.w>4&&rect.h>4);};
 $('ok').onclick=async()=>{const n=[rect.x/c.width,rect.y/c.height,rect.w/c.width,rect.h/c.height];
- const j=await post('/target',{request_id:rid(),frame_id:snap.id,rect:n});
- if(j.ok){sess=j.session_id;tgt=j.target_id;}else alert(j.error||JSON.stringify(j));
- c._im=null;rect=null;draw();$('ok').disabled=true;};
+ live();busy++;note=null;$('msg').textContent='Locking on the drone in your box...'; // the drone brings the lock from that picture to now
+ let j;try{j=await post('/target',{request_id:rid(),frame_id:snap.id,rect:n});}catch(e){j={error:'No answer from the drone: '+e};}
+ busy--;if(j.ok){sess=j.session_id;tgt=j.target_id;}else if(j.error!=='selection_replaced')say(ERR[j.error]||j.error||JSON.stringify(j));};
 $('follow').onclick=async()=>{const j=await post('/follow',{request_id:rid(),session_id:sess,target_id:tgt});
- if(!j.ok)alert(j.error);};
+ if(!j.ok)say('Follow refused: '+j.error);};
 $('clear').onclick=()=>post('/clear',{});
+$('auto').onclick=()=>post('/auto',{on:!(last.eye&&last.eye.auto_lock)});
 $('stop').onclick=()=>post('/stop',{request_id:rid()});
 </script></body></html>

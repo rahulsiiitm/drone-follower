@@ -33,7 +33,7 @@ def render(bg, i, present=True):
 
 class FakeDet(Detector):
     def __init__(self): self.on, self.calls = True, 0
-    def detect(self, frame):
+    def detect(self, frame, window=None):
         self.calls += 1
         return [(*gt_box(frame.frame_id), 0.9)] if self.on else []
 
@@ -77,9 +77,12 @@ def test_track_without_detector_support_is_not_trusted():
         step(rt, clk, bg, i)
     select_loose(rt, 5)
     det.on = False                                                 # detector stops confirming the target
-    for i in range(6, 110):                                        # > support_timeout_s (2 s)
+    seen = []
+    for i in range(6, 110):                                        # > support_timeout_s, then > give_up_s
         step(rt, clk, bg, i)
-    assert rt.last_obs.reason == "no_detector_support" and not rt.last_obs.valid
+        seen.append((rt.last_obs.valid, rt.last_obs.reason))
+    assert (False, "no_detector_support") in seen                  # first it is not trusted, then given up
+    assert rt.tracker.lost and not rt.last_obs.valid
 
 
 def test_reacquires_same_target_after_loss_and_needs_new_follow():
@@ -89,9 +92,11 @@ def test_reacquires_same_target_after_loss_and_needs_new_follow():
     select_loose(rt, 5)
     for i in range(6, 40):
         step(rt, clk, bg, i)
+    rt.detector.on = False                                         # nothing there for the detector either
     for i in range(40, 56):                                        # target vanishes -> tracker declares lost
         step(rt, clk, bg, i, present=False)
     assert rt.tracker.lost
+    rt.detector.on = True
     for i in range(56, 70):                                        # target reappears nearby
         step(rt, clk, bg, i)
     assert not rt.tracker.lost                                     # same target re-found by appearance
@@ -110,5 +115,47 @@ def test_yolo_detector_only_asks_for_drones():
         return [NS(boxes=NS(xyxy=np.array([f[0] for f in found]), conf=np.array([f[1] for f in found])))]
     d = YoloDetector.__new__(YoloDetector)
     d.model, d.imgsz, d.conf, d.device = NS(predict=predict), 640, 0.25, None
-    assert d.detect(NS(img=None)) == [(10.0, 10.0, 20.0, 10.0, 0.9)]
+    assert d.detect(Frame(0, 0.0, np.zeros((480, 640, 3), np.uint8))) == [(10.0, 10.0, 20.0, 10.0, 0.9)]
     assert seen["classes"] == [0]
+
+
+def test_yolo_detector_enlarges_a_window_and_answers_in_whole_picture_px():
+    from types import SimpleNamespace as NS
+    from app.detection import YoloDetector
+    img = np.zeros((480, 640, 3), np.uint8)
+    img[300:310, 500:520] = 255
+    seen = []
+
+    def predict(part, **kw):                                       # finds the white block, like a network would
+        seen.append(part.shape)
+        ys, xs = np.nonzero(part[..., 0])
+        box = (float(xs.min()), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1))
+        return [NS(boxes=NS(xyxy=np.array([box]), conf=np.array([0.8])))]
+    d = YoloDetector.__new__(YoloDetector)
+    d.model, d.imgsz, d.conf, d.device = NS(predict=predict), 640, 0.25, None
+    whole = (500.0, 300.0, 20.0, 10.0, 0.8)
+    assert d.detect(Frame(0, 0.0, img)) == [whole]
+    assert d.detect(Frame(0, 0.0, img), (400, 200, 240)) == [whole]
+    full = np.repeat(np.repeat(img, 2, 0), 2, 1)                   # a camera with twice the size: more detail, same answer
+    assert d.detect(Frame(0, 0.0, img, full)) == [whole]
+    assert d.detect(Frame(0, 0.0, img, full), (400, 200, 240)) == [whole]
+    assert seen[-2:] == [(960, 1280, 3), (480, 480, 3)]
+    assert seen[:2] == [(480, 640, 3), (240, 240, 3)]
+
+
+def test_patch_is_found_again_also_at_the_edge_and_never_on_a_flat_picture():
+    from app.tracking import Patch
+    rng = np.random.default_rng(1)
+    img = np.full((200, 300, 3), 120, np.uint8)
+    img[80:100, 100:140] = rng.integers(0, 255, (20, 40, 3), np.uint8)
+    box = (100, 80, 40, 20)
+    p = Patch(img, box)
+    moved = np.roll(img, (7, -15), (0, 1))
+    x, y, like = p.find(moved, 120, 90, 25)
+    assert abs(x - 105) <= 1 and abs(y - 97) <= 1 and like > 0.95
+    edge = np.full_like(img, 120)
+    edge[80:100, :28] = img[80:100, 112:140]                       # nearly a third has left the picture on the left
+    x, y, like = p.find(edge, 20, 90, 25)
+    assert abs(x - 8) <= 1.5 and abs(y - 90) <= 1.5
+    flat = p.find(np.full_like(img, 120), 120, 90, 25)
+    assert flat is None or flat[2] < 0.3

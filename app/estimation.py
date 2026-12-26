@@ -78,15 +78,17 @@ class ImageStateFilter:
             self.out_of_order += 1
             return False
         self._predict_to(obs.t_capture)
+        # A width carried over from an earlier frame would say "not getting closer" and make the range late.
+        parts = ((self.fx_, mx), (self.fy_, my), (self.fw_, mw))[:3 if obs.sized else 2]
         bad = False
-        for f, z in ((self.fx_, mx), (self.fy_, my), (self.fw_, mw)):
+        for f, z in parts:
             y, S = f.innovation(z)
             if abs(y) / math.sqrt(S) > self.gate:
                 bad = True
         if bad:
             self.rejects += 1
             return False
-        for f, z in ((self.fx_, mx), (self.fy_, my), (self.fw_, mw)):
+        for f, z in parts:
             f.update(z)
         self.rejects = 0
         self.t_last_obs = obs.t_capture
@@ -100,8 +102,10 @@ class ImageStateFilter:
         px = self.fx_.x[0] + self.fx_.x[1] * dt
         py = self.fy_.x[0] + self.fy_.x[1] * dt
         pw = self.fw_.x[0] + self.fw_.x[1] * dt
+        var = max(f.P[0, 0] + 2 * dt * f.P[0, 1] + dt * dt * f.P[1, 1] + f.q * dt ** 3 / 3 for f in (self.fx_, self.fy_))
         rng = self.rp.from_width(math.exp(pw))
         return StateEstimate(t_ref=t_now, t_last_obs=self.t_last_obs, x_n=px, y_n=py,
                              x_n_dot=self.fx_.x[1], y_n_dot=self.fy_.x[1],
                              log_w=pw, log_w_dot=self.fw_.x[1],
-                             valid=self.rejects < self.max_rejects, rejects=self.rejects, range=rng)
+                             valid=self.rejects < self.max_rejects, rejects=self.rejects, range=rng,
+                             sigma_n=math.sqrt(max(var, 0.0)))

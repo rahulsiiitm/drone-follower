@@ -1,0 +1,5 @@
+# Bench test with the propellers OFF: the camera, detector, distance and speed settings of jetson.yaml and real data
+# from the Pixhawk, but no movement. Bench mode never sends a movement command, whatever the flags in jetson.yaml say.
+extends: jetson.yaml
+mode: bench
+mavlink: {connect: true}
