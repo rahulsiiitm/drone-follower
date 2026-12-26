@@ -1,0 +1,4 @@
+# The eye alone: camera, search, lock and recording, with the settings of jetson.yaml. No Pixhawk is needed or used, and
+# nothing can move. The first thing to start on a new Jetson.
+extends: jetson.yaml
+mode: bench

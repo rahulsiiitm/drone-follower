@@ -4,8 +4,8 @@ Setup: requirements-train.txt. Dataset: tools/build_detector_dataset.py.
     python -m tools.train_detector --data datasets/drone5c/drone.yaml
     python -m tools.train_detector --resume runs/detect/drone/weights/last.pt     # after an interruption
 Then measure it:  python -m tools.eval_detector --weights runs/detect/drone/weights/best.pt
-and copy best.pt to the Jetson, where TensorRT is exported (engines are device specific):
-    yolo export model=best.pt format=engine half=True imgsz=640
+and bring it to the Jetson:  python -m tools.make_jetson_package --weights runs/detect/drone/weights/best.pt
+(docs/RUNBOOK.md; the TensorRT engines are made there, they only fit that device).
 """
 import argparse
 import functools

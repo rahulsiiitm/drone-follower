@@ -1,0 +1,23 @@
+# For the Jetson (JetPack 7.2), installed by deploy/jetson_setup.sh. The torch from PyPI is built for its GPU.
+# Never add OpenCV here: the one from pip has no GStreamer and cannot open the CSI camera. The system's one is used.
+torch==2.15.0
+torchvision==0.29.2
+numpy>=1.23.5,<2
+fastapi
+uvicorn[standard]
+pymavlink
+pyyaml
+pytest
+httpx
+# what ultralytics needs; it is installed with --no-deps, because it asks for opencv-python
+matplotlib>=3.3.0
+pillow>=7.1.2
+requests>=2.23.0
+psutil>=5.8.0
+polars>=0.20.0
+nvidia-ml-py>=12.0.0
+ultralytics-thop>=2.2.4
+# for the TensorRT export
+onnx>=1.12.0,<2.0.0
+onnxslim>=0.1.82
+nvidia-modelopt[onnx]>=0.44      # half precision with TensorRT 11
