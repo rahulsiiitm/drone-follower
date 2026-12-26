@@ -309,7 +309,7 @@ def test_everything_that_makes_up_a_lock_is_taken_over():
     """If this fails after a new attribute of Runtime: does it belong to one lock (then add it to Runtime.LOCK) or not?"""
     other = {"cfg", "link", "rec", "clock", "intr", "rp", "history", "ctrl", "sup", "lock", "last_cmd", "frames_processed",
              "_selections", "_wanted", "_one_select", "catching_up", "video", "_stop", "det_cfg", "detector", "det_worker",
-             "search", "search_detector", "auto_lock", "_searched", "_det_t"}
+             "search", "search_detector", "auto_lock", "_searched", "_det_t", "gap", "_view"}
     assert set(vars(Rig().rt)) - other == set(Runtime.LOCK)
 
 

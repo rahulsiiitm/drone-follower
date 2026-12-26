@@ -20,6 +20,9 @@ free disk.
    Then `.venv/bin/python -m tools.check_jetson --camera`: 1280 x 720 with 30 pictures per second.
 4. The eye alone, without a Pixhawk: `.venv/bin/python -m app.main --config configs/jetson-eye.yaml`, then open
    `http://<jetson>:8000`. Show it a drone: it is marked, and locked on after about a second.
+   The HUD is at `http://<jetson>:8000/hud` (click for full screen). It only shows, it cannot command anything, and up to 3
+   can watch. GAP is how far the drone is compared with the moment of the lock, from its size in the picture; a drone that
+   turns looks narrower too. The picture gets smaller by itself on a slow connection.
 5. A new version: pack and copy again, then `tar xzf drone-follower-jetson.tar.gz --exclude=drone-follower/configs`, so
    that calibration and settings on the Jetson stay, and run the setup again. A new model gets new engines by itself.
 6. Pixhawk on the serial port: `sudo usermod -aG dialout $USER`, then log in again. On the Pixhawk

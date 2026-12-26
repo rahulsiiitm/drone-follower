@@ -15,6 +15,7 @@ from .config import intrinsics
 from .controller import ImageFollower
 from .detection import DetectorWorker, NullDetector, YoloDetector, best_match
 from .estimation import ImageStateFilter
+from .hud import Gap
 from .ranging import KnownSizeRange
 from .search import DroneSearch, settings as search_settings
 from .supervisor import State, Supervisor
@@ -45,7 +46,7 @@ def _covers(d, b):
 
 class Runtime:
     # what makes up a lock, besides _det_t: CatchUp takes one in an old picture and brings it here
-    LOCK = ("tracker", "est", "last_obs", "box_hist", "sight", "_missed", "_elsewhere", "_company_t", "_rival", "_maybe",
+    LOCK = ("tracker", "est", "last_obs", "box_hist", "sight", "sight_conf", "_missed", "_elsewhere", "_company_t", "_rival", "_maybe",
             "det_corrections", "_fit", "_sizes", "_slip")
 
     def __init__(self, cfg, link, recorder, clock=time.monotonic):
@@ -67,6 +68,7 @@ class Runtime:
         self._one_select = threading.Lock()
         self.catching_up = False                     # a lock is on its way from an older picture to the present
         self.video = None                            # a VideoRecorder, if the run is recorded
+        self.gap, self._view = Gap(), None           # for the HUD only: (picture in full size, frame, box of the lock in it)
         self._stop = threading.Event()
         d = cfg["detector"]
         self.det_cfg = d
@@ -82,6 +84,7 @@ class Runtime:
         self.box_hist = collections.OrderedDict()   # frame_id -> tracker box, to compare with delayed detections
         self._det_t = None                           # last time a detection supported the track
         self.sight = None                            # (time, box) of the last look that showed the target
+        self.sight_conf = None                       # how sure the model was in it
         self._missed = 0                             # looks in a row that did not show the target
         self._elsewhere = 0                          # looks in a row that showed it next to the lock instead
         self._company_t = -math.inf                  # last time a look showed more than one drone
@@ -239,7 +242,7 @@ class Runtime:
         g, (cx, cy), (wx, wy) = self.det_cfg["blend"], _centre(d), _centre(was)
         s = max(g, min((math.log(d[2] / was[2]) - 0.05) / 0.1, 1.0))
         w, h, x, y = was[2] + s * (d[2] - was[2]), was[3] + s * (d[3] - was[3]), wx + g * (cx - wx), wy + g * (cy - wy)
-        return x - w / 2, y - h / 2, w, h
+        return (x - w / 2, y - h / 2, w, h, *d[4:])
 
     def _near_lock(self, dets, was, t):
         """The lock was not on a drone, or there was none. Take the one drone of about the same size next to it, or next
@@ -300,6 +303,7 @@ class Runtime:
         self.det_corrections += 1
         self._fit = (f.t_capture, 1.0)
         self.sight, self._det_t, self._missed, self._maybe, self._slip = (f.t_capture, tuple(d[:4])), self.clock(), 0, None, None
+        self.sight_conf = d[4] if len(d) > 4 else None
         self.box_hist[cur.frame_id] = box
         if before is None or _apart(before, box) > max(0.5 * max(box[2:]), 8):      # it was somewhere else
             self.est.reset()
@@ -383,7 +387,7 @@ class Runtime:
             b = self.sight[1]
             near = max(c["reacquire_sides"] * max(b[2:]), c["reacquire_radius"] * f.img.shape[1])
             if (f.t_capture - self.sight[0] <= c["refind_s"] and _apart(k.box, b) <= near
-                    and (_similar(k.box, b, 3.0) or self._known(k.box, f.t_capture)) and self._lead(f, k.box, cur)):
+                    and (_similar(k.box, b, 3.0) or self._known(k.box, f.t_capture)) and self._lead(f, (*k.box, k.conf), cur)):
                 self.rec.log("found_again", candidate=k.as_dict())
                 self.search.reset()
 
@@ -428,6 +432,9 @@ class Runtime:
             if self.tracker.active:
                 self._process(frame)
             self._run_detector(look)
+            box = self.shown_box()
+            self.gap.see(frame.t_capture, self.tracker.target_id if self.tracker.active else None, box)
+            self._view = (frame.img if look.full is None else look.full, frame, box)
 
     # ---------- selection ----------
     def freeze(self):
@@ -524,6 +531,7 @@ class Runtime:
         # Advance through frames captured since the selected one so the track is current.
         self.est.update(self._first_obs(f, box, target_id))
         self._det_t, self.sight, self._maybe = self.clock(), None, None         # not those of the target before
+        self.sight_conf = None
         for fr in self.history.since(f.frame_id):
             self._process(fr)
         self._missed, self._elsewhere, self._company_t, self._rival = 0, 0, -math.inf, 0
@@ -620,6 +628,26 @@ class Runtime:
         return {"state": state, "auto_lock": self.auto_lock, "calibrated": bool(self.cfg["camera"]["calibrated"]),
                 "picture": list(lf.img.shape[1::-1]) if lf else None, "target": target, "candidates": found,
                 "detector_error": w.error if w else None}
+
+    def hud(self):
+        """The newest picture and what belongs on it (app/hud.py). Boxes are parts of the picture's width and height."""
+        with self.lock:
+            if self._view is None:
+                return None
+            (img, f, box), now, fc = self._view, self.clock(), self.link.telemetry()
+            est = self.est.estimate(now) if self.tracker.active else None
+            eye, (h, w) = self.eye(est), f.img.shape[:2]
+            part = lambda b: [round(float(v) / s, 4) for v, s in zip(b, (w, h, w, h))]
+            # Not seen for half the time after which the lock is not trusted any more: the page says HOLD instead of a confidence.
+            seen = self.sight is not None and now - self.sight[0] <= 0.5 * self.det_cfg["support_timeout_s"]
+            return {"img": img, "t": f.t_capture, "frame_id": f.frame_id, "age_s": round(now - f.t_capture, 2),
+                    "state": eye["state"], "error": eye["detector_error"], "calibrated": eye["calibrated"],
+                    "box": part(box) if box is not None else None, "conf": self.sight_conf if seen else None,
+                    "target": eye["target"], "lock": self.gap.as_dict(now),
+                    "candidates": [{"box": part(k["box"]), "confirmed": k["confirmed"]} for k in eye["candidates"]],
+                    "range_m": est.range.z_m if est and est.range.kind != "unavailable" else None,
+                    "altitude_m": fc.rel_alt_m if fc else None,
+                    "recording": bool(self.video and not self.video.stopped)}
 
     def status(self):
         with self.lock:

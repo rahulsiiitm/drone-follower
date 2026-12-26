@@ -1,0 +1,89 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HUD</title>
+<style>
+@font-face{font-family:JB;src:url(/hud/fonts/jetbrains-mono.woff2) format("woff2");font-weight:100 800}
+@font-face{font-family:BS;src:url(/hud/fonts/big-shoulders.woff2) format("woff2");font-weight:100 900}
+html,body{margin:0;height:100%;background:#0a0f06;overflow:hidden}
+canvas{position:absolute;inset:0;margin:auto;max-width:100vw;max-height:100vh;display:block}
+#say{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+</style></head><body>
+<canvas id="c" width="1920" height="1080" role="img" aria-label="Live camera picture with the lock on the drone"></canvas>
+<div id="say" role="status"></div>
+<script>
+// For looking only: this page never sends a command. It is laid out for a picture 1920 wide and scaled to the window.
+const W=1920,C={deep:"23,34,15",mist:"228,230,212",sage:"164,170,136",saf:"255,153,51"},rgba=(c,a=1)=>`rgba(${C[c]},${a})`;
+const mono=(s,w=500)=>`${w} ${s}px JB,monospace`,disp=(s,w=800)=>`${w} ${s}px BS,sans-serif`,ease=t=>1-Math.pow(1-Math.min(Math.max(t,0),1),3);
+const cv=document.getElementById("c"),g=cv.getContext("2d"),SPAN=30,PX=11; // the scale on top: +-30 degrees, 11 px each
+const WORDS={locked:"LOCKED",unsure:"NOT SURE",lost:"LOST",searching:"SEARCHING",starting:"STARTING",off:"NO SEARCH"};
+let HH=1080,shown=null,came=0,every=70,size=null,opened=performance.now(),said="";
+
+function text(s,x,y,font,col,al="left",ls=0){g.font=font;g.letterSpacing=ls+"px";g.textAlign=al;g.textBaseline="alphabetic";g.shadowColor="rgba(8,12,5,.9)";g.shadowBlur=7;g.fillStyle=col;g.fillText(s,x,y);g.shadowBlur=0;g.letterSpacing="0px";}
+function line(p,col,w){g.strokeStyle=col;g.lineWidth=w;g.beginPath();p.forEach(([x,y],k)=>k?g.lineTo(x,y):g.moveTo(x,y));g.stroke();}
+function corners(x,y,w,h,a,col,lw){for(const [X,Y,sx,sy] of [[x,y,1,1],[x+w,y,-1,1],[x,y+h,1,-1],[x+w,y+h,-1,-1]])line([[X+sx*a,Y],[X,Y],[X,Y+sy*a]],col,lw);}
+function shade(y0,y1,...stops){const v=g.createLinearGradient(0,y0,0,y1);for(const [p,a] of stops)v.addColorStop(p,`rgba(10,15,6,${a})`);g.fillStyle=v;g.fillRect(0,Math.min(y0,y1),W,Math.abs(y1-y0));}
+const at=b=>[b[0]*W,b[1]*HH,b[2]*W,b[3]*HH],signed=q=>(q<0?"−":"+")+Math.abs(q).toFixed(1)+"°",blink=()=>performance.now()%400<200;
+
+function trail(d,box){ // where the drone flew, fixed to the landscape
+ const t=d.trail.map(([x,y,s])=>[x*W,y*HH,1-s/2.5]);g.save();
+ if(box){const [a,b,c,e]=box,w=c*1.22+10,h=e*1.32+10;g.beginPath();g.rect(0,0,W,HH);g.rect(a+c/2-w/2,b+e/2-h/2,w,h);g.clip("evenodd");}
+ for(const [k0,k1,lw] of [["rgba(8,12,5,",.4,9],["rgba(228,230,212,",.95,4]])for(let k=1;k<t.length;k++)line([t[k-1],t[k]],k0+Math.max(k1*t[k][2],0)+")",lw);
+ g.restore();}
+function lock(d,box,lk){
+ const [bx,by,bw,bh]=box,m=1.22+1.5*(1-lk),w=bw*m+10,h=bh*(m+.1)+10,x=bx+bw/2-w/2,y=by+bh/2-h/2,a=Math.min(34,h*.34);
+ corners(x,y,w,h,a,"rgba(8,12,5,.45)",9);corners(x,y,w,h,a,rgba("saf"),5);
+ const s=d.conf==null?"DRONE HOLD":"DRONE "+d.conf.toFixed(2),tw=s.length*17.6+24,ty=y>60?y-50:y+h+12,tx=Math.min(Math.max(x-2.5,0),W-tw); // the label stays in the picture
+ g.globalAlpha=lk;g.fillStyle=rgba("saf");g.fillRect(tx,ty,tw,38);g.font=mono(26,700);g.fillStyle=rgba("deep");g.letterSpacing="2px";g.textAlign="left";g.fillText(s,tx+12,ty+28.5);g.letterSpacing="0px";g.globalAlpha=1;}
+function scale(d,on){ // degrees from the camera axis; there is no compass on board
+ const cx=W/2,ty=104;
+ for(let q=-SPAN;q<=SPAN;q+=5){const x=cx+q*PX,big=q%15===0;line([[x,ty],[x,ty+(big?18:10)]],rgba("mist",.9),2.5);if(big)text(q?(q<0?"L":"R")+Math.abs(q):"0",x,ty-12,mono(24,q?500:700),rgba("mist"),"center",1);}
+ line([[cx,ty+24],[cx-9,ty+38],[cx+9,ty+38],[cx,ty+24]],rgba("mist"),2.5);
+ if(on){const x=cx+Math.max(-SPAN,Math.min(SPAN,d.target.azimuth_deg))*PX;g.fillStyle=rgba("saf");g.beginPath();g.moveTo(x,ty-2);g.lineTo(x-11,ty+20);g.lineTo(x+11,ty+20);g.fill();}}
+function gap(L,on,lk){
+ const x0=64,y0=HH-104,gw=430,has=L&&L.gap!=null;g.globalAlpha=on&&has?lk:.35;
+ text("GAP VS LOCK-ON",x0,y0-220,mono(25,600),rgba("mist",.85),"left",3);
+ const s=has?"×"+L.gap.toFixed(2):"×–.––";text(s,x0-4,y0-106,disp(112),rgba("mist"));
+ if(on&&has&&L.locked_s>1){g.font=disp(112);text(L.rate>.12?"OPENING":L.rate<-.12?"CLOSING":"STEADY",x0+g.measureText(s).width+28,y0-110,mono(28,700),rgba("mist"),"left",3);}
+ const gx=s=>x0+gw*(1-s/(L?L.keep_s:30)),gy=q=>y0-62*(Math.min(Math.max(q,.4),2.4)-.6)/1.6;
+ g.setLineDash([5,7]);line([[x0,gy(1)],[x0+gw,gy(1)]],rgba("sage",.7),2);g.setLineDash([]);
+ if(has&&L.past.length>1){line(L.past.map(([s,v])=>[gx(s),gy(v)]),rgba("mist"),3.5);const [s,v]=L.past[L.past.length-1];g.fillStyle=rgba("saf");g.beginPath();g.arc(gx(s),gy(v),7,0,7);g.fill();}
+ g.globalAlpha=1;}
+function readings(d,on,lk){
+ const rows=[["OFF AXIS",on?signed(d.target.azimuth_deg):"–––",on],["ELEV",on?signed(d.target.elevation_deg):"–––",on]];
+ if(d.range_m!=null)rows.push(["RANGE","≈"+d.range_m.toFixed(1)+" m",on]);if(d.altitude_m!=null)rows.push(["ALT",d.altitude_m.toFixed(1)+" m",true]);
+ rows.forEach(([a,b,ok],k)=>{const y=HH-104-50*(rows.length-1-k);g.globalAlpha=ok?1:.35;text(a,1520,y,mono(25,600),rgba("mist",.85),"left",3);text(b,1856,y,mono(34,600),rgba("mist"),"right");});g.globalAlpha=1;
+ if(!d.calibrated)text("ANGLES NOT CALIBRATED",1856,HH-58,mono(20,500),rgba("sage"),"right",2);}
+
+function draw(){
+ g.clearRect(0,0,W,HH);const late=performance.now()-came>1500;
+ if(shown){
+  const d=shown.d,L=d.lock,lk=L?ease(L.locked_s/.5):0,on=!!(d.box&&d.target);let box=null;
+  if(d.box){box=at(d.box);size=size&&size.of===shown.of?size:{w:box[2],h:box[3]};size.of=shown.of; // the place at once, the size a little smoother
+   size.w+=.35*(box[2]-size.w);size.h+=.35*(box[3]-size.h);box=[box[0]+(box[2]-size.w)/2,box[1]+(box[3]-size.h)/2,size.w,size.h];}else size=null;
+  g.drawImage(shown.img,0,0,W,HH);shade(HH,HH-430,[0,.78],[1,0]);shade(0,300,[0,.78],[.6,.5],[1,0]);trail(d,box);
+  for(const [col,lw] of [["rgba(8,12,5,.45)",7],[rgba("mist",.95),2.5]])for(const [a,b] of [[-30,-10],[10,30]]){line([[W/2+a,HH/2],[W/2+b,HH/2]],col,lw);line([[W/2,HH/2+a],[W/2,HH/2+b]],col,lw);}
+  if(!box)for(const k of d.candidates){const [x,y,w,h]=at(k.box);g.setLineDash([10,8]);g.strokeStyle=rgba("mist",.9);g.lineWidth=2.5;g.strokeRect(x-14,y-14,w+28,h+28);g.setLineDash([]);text(k.confirmed?"DRONE":"CANDIDATE",x-14,y-28,mono(24,600),rgba("mist"),"left",3);}
+  if(box)lock(d,box,lk);scale(d,on);gap(L,on,lk);readings(d,on,lk);
+  const st=WORDS[d.state]||d.state,held=d.state==="locked";g.fillStyle=held?rgba("saf"):rgba("mist",blink()?1:.25);g.beginPath();g.arc(73,154,8,0,7);g.fill();text(st,96,163,mono(27,700),rgba("mist"),"left",3.5);
+  if(held&&L)text(L.locked_s.toFixed(1).padStart(4,"0")+" s",96+st.length*19.8+18,163,mono(27,500),rgba("mist",.9),"left",1);
+  if(d.error)text("DETECTOR ERROR",64,206,mono(24,700),rgba("saf"),"left",3);
+  text((d.trip_s>.2?"DELAY "+d.trip_s.toFixed(1)+" s  ":"")+Math.round(1000/every)+" FPS",1856,100,mono(24,500),rgba("mist",.85),"right",2);if(d.recording){text("REC",1856,163,mono(27,700),rgba("mist"),"right",3.5);g.fillStyle=rgba("saf");g.beginPath();g.arc(1772,154,8,0,7);g.fill();}
+  if(st!==said)document.getElementById("say").textContent=said=st;
+ }
+ text("DRONE FOLLOWER",62,100,disp(46),rgba("mist"),"left",.5);
+ if(late){g.fillStyle="rgba(10,15,6,.72)";g.fillRect(0,0,W,HH);text(shown?"NO LIVE PICTURE":"CONNECTING",W/2,HH/2+30,disp(112),rgba("mist"),"center",1);text(full?"TOO MANY VIEWERS, CLOSE ANOTHER HUD PAGE":"CONNECTING AGAIN",W/2,HH/2+92,mono(26,600),rgba("mist",.85),"center",3);} // an old picture must not look live
+ else if(performance.now()-opened<6000)text("CLICK FOR FULL SCREEN",W/2,HH-58,mono(20,500),rgba("mist",.85),"center",2);}
+
+let full=false;
+function connect(){
+ const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/hud/stream");ws.binaryType="arraybuffer";let last=-1;
+ ws.onmessage=async e=>{ws.send("got"); // the drone sees from this how many pictures the connection can take
+  const n=new DataView(e.data).getUint32(0),d=JSON.parse(new TextDecoder().decode(new Uint8Array(e.data,4,n)));
+  const img=await createImageBitmap(new Blob([new Uint8Array(e.data,4+n)],{type:"image/jpeg"}));if(d.frame_id<=last){img.close();return;}
+  last=d.frame_id;full=false;const now=performance.now(),h=Math.round(W*img.height/img.width);if(h!==HH){HH=cv.height=h;}
+  if(came)every+=.1*(Math.min(now-came,1000)-every);came=now;if(shown)shown.img.close();shown={d,img,of:d.lock?d.lock.target:null};draw();};
+ ws.onclose=e=>{full=e.code===1013;setTimeout(connect,1000);};}
+setInterval(()=>{if(performance.now()-came>1500)draw();},250);
+const wide=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>{});
+cv.onclick=wide;onkeydown=e=>{if(e.key==="f")wide();};
+Promise.all([mono(20),mono(20,700),disp(20)].map(f=>document.fonts.load(f))).finally(()=>{draw();connect();});
+</script></body></html>

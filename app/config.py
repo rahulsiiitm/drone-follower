@@ -58,7 +58,8 @@ DEFAULTS = {
     "mavlink": {"device": "udp:127.0.0.1:14550", "baud": 57600,
                 "target_system": 1, "target_component": 1,
                 "connect": False},         # True: read the Pixhawk's data outside flight mode too (bench test)
-    "web": {"host": "0.0.0.0", "port": 8000, "preview_fps": 10, "jpeg_quality": 70},
+    "web": {"host": "0.0.0.0", "port": 8000, "preview_fps": 10, "jpeg_quality": 70,
+            "hud_fps": 15, "hud_width": 1280, "hud_viewers": 3},      # the HUD page: each viewer costs some computing time
     "log_dir": "recordings",
     "video": {"record": False, "jpeg_quality": 90, "min_free_gb": 2.0},     # raw pictures, next to the log of the run
 }

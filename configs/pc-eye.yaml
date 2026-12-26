@@ -1,0 +1,7 @@
+# The eye on a PC with a GPU: search, lock and HUD on a clip or a webcam, with the settings of the Jetson. Nothing can move.
+# Put the trained model at models/drone.pt (it is not in the repository).
+extends: jetson-eye.yaml
+detector: {weights: models/drone.pt}
+search: {weights: null}             # the same model; no engines needed
+web: {host: 127.0.0.1}
+video: {record: false}

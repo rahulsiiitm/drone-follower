@@ -2,13 +2,18 @@
 payloads, same-origin check, and acknowledgements instead of optimistic UI state.
 Neither the MJPEG preview nor the browser is in the flight feedback path."""
 import asyncio
+import os
 import secrets
 import time
 
 import cv2
 from fastapi import FastAPI, Header, HTTPException, Request, WebSocket
-from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
+
+from .hud import HudView, Pace
+
+FONTS = ("big-shoulders.woff2", "jetbrains-mono.woff2")
 
 
 class TargetReq(BaseModel):
@@ -40,7 +45,7 @@ class StopReq(BaseModel):
 def create_app(rt, index_path):
     app = FastAPI(title="drone-follower")
     web_cfg = rt.cfg["web"]
-    client = {"id": None, "t": 0.0}
+    client, viewers = {"id": None, "t": 0.0}, {"n": 0}
     TIMEOUT = rt.cfg["supervisor"]["client_timeout_s"]
 
     def _touch(cid):
@@ -59,6 +64,55 @@ def create_app(rt, index_path):
     @app.get("/", response_class=HTMLResponse)
     def index():
         return open(index_path, encoding="utf-8").read()
+
+    # The HUD: for looking only. It needs no /hello, sends no command, and several can watch.
+    @app.get("/hud", response_class=HTMLResponse)
+    def hud():
+        return open(os.path.join(os.path.dirname(index_path), "hud.html"), encoding="utf-8").read()
+
+    @app.get("/hud/fonts/{name}")
+    def hud_font(name: str):
+        if name not in FONTS:
+            raise HTTPException(404)
+        return FileResponse(os.path.join(os.path.dirname(index_path), "fonts", name), media_type="font/woff2")
+
+    @app.websocket("/hud/stream")
+    async def hud_stream(ws: WebSocket):
+        """One message per picture; the page answers each one. How many and how large: app/hud.py, Pace."""
+        origin = ws.headers.get("origin")
+        if origin and origin.split("://")[-1] != ws.headers.get("host"):       # another web page must not watch the camera
+            return await ws.close(1008)
+        await ws.accept()
+        if viewers["n"] >= web_cfg["hud_viewers"]:
+            return await ws.close(1013, "too many viewers")
+        viewers["n"] += 1
+        view, period, now = HudView(rt, web_cfg["hud_width"], web_cfg["jpeg_quality"]), 1.0 / web_cfg["hud_fps"], time.monotonic
+        pace, due, new = Pace(period, now()), now(), now()
+
+        async def answers():
+            while True:
+                await ws.receive_text()
+                pace.answered(now())
+        listen = asyncio.create_task(answers())
+        try:
+            while not listen.done() and now() - new < 5 and not (pace.away and now() - pace.away[0] > 10):    # else the page connects again
+                if now() >= due and pace.may_send(now()):
+                    msg = await asyncio.to_thread(view.next, pace.level, pace.trip)
+                    if msg is not None:
+                        new = now()
+                        due = max(due + period, new - period)
+                        pace.sent(new)
+                        await ws.send_bytes(msg)
+                        continue
+                await asyncio.sleep(0.005)
+            if not listen.done():
+                await ws.close(1001)
+        except Exception:                                                      # gone
+            pass
+        finally:
+            viewers["n"] -= 1
+            listen.cancel()
+            await asyncio.gather(listen, return_exceptions=True)
 
     @app.post("/hello")
     def hello():

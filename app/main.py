@@ -46,7 +46,8 @@ def main():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     app = create_app(rt, os.path.join(here, "web", "index.html"))
     try:
-        uvicorn.run(app, host=cfg["web"]["host"], port=cfg["web"]["port"], log_level="warning")
+        uvicorn.run(app, host=cfg["web"]["host"], port=cfg["web"]["port"], log_level="warning",
+                    ws_per_message_deflate=False)       # pictures are packed already
     finally:
         cam.stop(); rt.shutdown()
 
