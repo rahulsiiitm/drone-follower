@@ -2,6 +2,7 @@
 decides what it would be. Follow is an explicit request; loss never resumes by itself."""
 import collections
 import enum
+import math
 
 
 class State(str, enum.Enum):
@@ -15,6 +16,8 @@ class State(str, enum.Enum):
 
 
 class Supervisor:
+    STOP_S = 1.0        # when following ends without Hold, tell the drone to stop for so long (one message can get lost)
+
     def __init__(self, cfg, recorder, clock):
         s = cfg["supervisor"]
         self.cfg, self.s, self.rec, self.clock = cfg, s, recorder, clock
@@ -26,6 +29,8 @@ class Supervisor:
         self.valid_streak = 0
         self.last_client_t = clock()
         self._acks = collections.OrderedDict()
+        self._told = State.PREVIEW          # the state in which the last command was given
+        self._stop_until = -math.inf
 
     # ---- transitions ----
     def _go(self, new, reason):
@@ -48,6 +53,11 @@ class Supervisor:
         self.session_id, self.target_id, self.valid_streak = session_id, target_id, 0
         self._go(State.TRACKING, "target_selected")
 
+    def on_new_selection(self):
+        """The operator wants another target. Do not go on following this one until the lock on the new one is ready."""
+        if self.state == State.FOLLOWING:
+            self._go(State.HOLD, "new_target_chosen")
+
     def on_target_cleared(self):
         self.session_id = self.target_id = None
         self._go(State.PREVIEW, "target_cleared")
@@ -59,18 +69,24 @@ class Supervisor:
     def preflight(self, telem):
         """Why Follow may NOT start right now (None = OK). Flow: pilot takes off manually, climbs, then
         flips the RC switch to GUIDED; only then can Follow be accepted."""
-        if not self.require_fc:
-            return None
+        return self.flight_check(telem) if self.require_fc else None
+
+    def flight_check(self, telem):
+        """The same check in any mode: on the bench it only shows what would stop Follow in flight."""
         if telem is None or self.clock() - telem.t_rx > self.s["telemetry_stale_s"]:
             return "no_telemetry"
         if not telem.armed:
             return "not_armed"
         if telem.mode != "GUIDED":
             return "switch_to_GUIDED_after_takeoff"
+        if telem.rel_alt_m is None:
+            return "altitude_unknown"
         if telem.rel_alt_m < self.s["engage_min_alt_m"]:
             return "below_min_altitude"
         if not telem.nav_ok:
             return "no_gps_fix"
+        if telem.battery_pct is None:
+            return "battery_unknown"
         if telem.battery_pct < self.s["min_battery_pct"]:
             return "battery_low"
         return None
@@ -103,6 +119,18 @@ class Supervisor:
     # ---- periodic ----
     def update(self, est, track_lost, telem):
         """Returns (state, action) with action in {'none','hold','follow'}."""
+        state, action = self._decide(est, track_lost, telem)
+        now = self.clock()
+        # Stop, or the operator cleared the target or chose another one. Without a word the drone keeps its last speed
+        # until its own timeout. Hold alone does not do it: with the target in view it is over by the next tick.
+        if self._told == State.FOLLOWING and state not in (State.FOLLOWING, State.MANUAL):
+            self._stop_until = now + self.STOP_S
+        self._told = state
+        if action == "none" and state != State.MANUAL and now < self._stop_until:
+            action = "hold"
+        return state, action
+
+    def _decide(self, est, track_lost, telem):
         now = self.clock()
         st = self.state
         # Independent authority checks (flight mode). They only change state while FOLLOWING: before that,
@@ -112,7 +140,7 @@ class Supervisor:
                 self._go(State.FAULT, "telemetry_stale"); return self.state, "hold"
             if telem.rc_override or not telem.armed or telem.mode != "GUIDED":
                 self._go(State.MANUAL, "pilot_takeover_or_disarmed"); return self.state, "none"   # never fight the pilot
-            if not telem.nav_ok or telem.battery_pct < self.s["min_battery_pct"]:
+            if not telem.nav_ok or telem.battery_pct is None or telem.battery_pct < self.s["min_battery_pct"]:
                 self._go(State.HOLD, "nav_or_battery"); return self.state, "hold"
         if st == State.MANUAL:
             return st, "none"  # never fight the pilot; leave only via return_to_interface()

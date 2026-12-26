@@ -168,7 +168,7 @@ def run(conn_str, alt, out_path):
             raise SystemExit("could not arm (prearm checks; wait for GPS/EKF in SITL)")
         link.conn.mav.command_long_send(link.sysid, link.compid, ml.MAV_CMD_NAV_TAKEOFF,
                                         0, 0, 0, 0, 0, 0, 0, alt)
-        if not wait_for(lambda: link.telemetry().rel_alt_m >= alt * 0.9, 60):
+        if not wait_for(lambda: (link.telemetry().rel_alt_m or 0.0) >= alt * 0.9, 60):
             raise SystemExit("takeoff did not reach altitude")
         time.sleep(3)
 

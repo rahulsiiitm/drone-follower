@@ -232,6 +232,8 @@ def test_flight_preflight_gates_follow():
     assert r("a4", tel(clk, rel_alt_m=1.0))["error"] == "preflight:below_min_altitude"
     assert r("a5", tel(clk, nav_ok=False))["error"] == "preflight:no_gps_fix"
     assert r("a6", tel(clk, battery_pct=10.0))["error"] == "preflight:battery_low"
+    assert r("a8", tel(clk, battery_pct=None))["error"] == "preflight:battery_unknown"
+    assert r("a9", tel(clk, rel_alt_m=None))["error"] == "preflight:altitude_unknown"
     assert r("a7", tel(clk))["ok"] and s.state == State.FOLLOWING
 
 
@@ -245,6 +247,39 @@ def test_pilot_takeover_and_stale_telemetry_while_following():
     clk.t += 5.0
     st, action = s.update(est(t_last=clk.t), False, tel(clk, t_rx=clk.t - 5.0))
     assert st == State.FAULT and action == "hold"
+
+
+def test_unknown_battery_while_following_holds():
+    s, clk = flight_sup()
+    assert s.request_follow("a7", "S", "T", tel(clk))["ok"]
+    st, action = s.update(est(t_last=clk.t), False, tel(clk, battery_pct=None))
+    assert st == State.HOLD and action == "hold"
+
+
+@pytest.mark.parametrize("change", ["stop", "clear", "select"])
+def test_leaving_follow_tells_the_drone_to_stop(change):
+    """Also while the target is still in view: then Hold is over at once, and that must not swallow the stop command."""
+    s, clk = flight_sup()
+    assert s.request_follow("a7", "S", "T", tel(clk))["ok"]
+    assert s.update(est(t_last=clk.t), False, tel(clk))[1] == "follow"
+    {"stop": lambda: s.request_stop("x9"), "clear": s.on_target_cleared,
+     "select": lambda: s.on_target_selected("S2", "T2")}[change]()
+    told = []
+    for _ in range(40):
+        clk.t += 0.05
+        told.append(s.update(est(t_last=clk.t) if change == "stop" else None, False, tel(clk))[1])
+    assert told[:19] == ["hold"] * 19 and told[-15:] == ["none"] * 15       # a second of "stop", then idle again
+    assert s.state == {"stop": State.READY, "clear": State.PREVIEW, "select": State.TRACKING}[change]
+
+
+def test_the_pilot_taking_over_gets_no_stop_command():
+    s, clk = flight_sup()
+    assert s.request_follow("a7", "S", "T", tel(clk))["ok"]
+    s.update(est(t_last=clk.t), False, tel(clk))
+    assert s.update(est(t_last=clk.t), False, tel(clk, mode="LOITER")) == (State.MANUAL, "none")
+    s.return_to_interface()
+    clk.t += 0.05
+    assert s.update(None, False, tel(clk, mode="LOITER")) == (State.PREVIEW, "none")
 
 
 def test_manual_flying_before_follow_is_not_disturbed():
