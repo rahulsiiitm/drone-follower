@@ -1,8 +1,11 @@
 <p align="center">
-  <img src="docs/media/hud-forest.webp" alt="Live HUD holding a lock on a drone in front of a forest" width="100%" />
+  <a href="docs/media/hud-forest.mp4"><picture>
+    <source type="image/avif" srcset="docs/media/hud-forest.avif">
+    <img src="docs/media/hud-forest.webp" alt="Live HUD holding a lock on a drone in front of a forest" width="100%">
+  </picture></a>
 </p>
 
-<h1 align="center">Drone Follower 🚁</h1>
+<h1 align="center">Drone Follower</h1>
 
 <p align="center"><strong>The onboard eye of a follower drone: it finds another drone, locks on by itself and holds the lock.</strong></p>
 
@@ -62,7 +65,12 @@ flown**, and no contact or terminal logic is included, by design.
 
 The clip at the top is the app itself, live on a recorded video: found and locked after 0.4 s, held to the end.
 
-![Losing and finding a tiny drone again](docs/media/hud-river.webp)
+<p align="center">
+  <a href="docs/media/hud-river.mp4"><picture>
+    <source type="image/avif" srcset="docs/media/hud-river.avif">
+    <img src="docs/media/hud-river.webp" alt="Losing and finding a tiny drone again" width="100%">
+  </picture></a>
+</p>
 
 *A harder clip: the drone flies away until it is only a few pixels wide. The lock is lost for about 2.4 seconds, the HUD
 says so, and the drone is found again without help. [Full video (MP4)](docs/media/hud-river.mp4)*
