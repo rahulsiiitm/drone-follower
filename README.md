@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="docs/media/hud-forest.mp4"><picture>
+  <a href="docs/media/hud-forest.avif?raw=true"><picture>
     <source type="image/avif" srcset="docs/media/hud-forest.avif">
     <img src="docs/media/hud-forest.webp" alt="Live HUD holding a lock on a drone in front of a forest" width="100%">
   </picture></a>
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/media/hud-forest.mp4"><strong>Watch the demo</strong></a> ·
+  <a href="docs/media/hud-forest.avif?raw=true"><strong>Watch the demo</strong></a> ·
   <a href="#results">Results</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="docs/RUNBOOK.md">Runbook</a>
@@ -64,16 +64,17 @@ flown**, and no contact or terminal logic is included, by design.
 ## Demo
 
 The clip at the top is the app itself, live on a recorded video: found and locked after 0.4 s, held to the end.
+[Download (MP4, 1080p)](docs/media/hud-forest.mp4?raw=true)
 
 <p align="center">
-  <a href="docs/media/hud-river.mp4"><picture>
+  <a href="docs/media/hud-river.avif?raw=true"><picture>
     <source type="image/avif" srcset="docs/media/hud-river.avif">
     <img src="docs/media/hud-river.webp" alt="Losing and finding a tiny drone again" width="100%">
   </picture></a>
 </p>
 
 *A harder clip: the drone flies away until it is only a few pixels wide. The lock is lost for about 2.4 seconds, the HUD
-says so, and the drone is found again without help. [Full video (MP4)](docs/media/hud-river.mp4)*
+says so, and the drone is found again without help. [Download (MP4, 1080p)](docs/media/hud-river.mp4?raw=true)*
 
 ![Control page: live with the lock, and frozen to draw a box](docs/media/control-page.jpg)
 
