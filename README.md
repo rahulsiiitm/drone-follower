@@ -11,6 +11,7 @@
   <img src="https://img.shields.io/badge/Jetson-Orin%20Nano%20Super-76B900" alt="Jetson Orin Nano Super">
   <img src="https://img.shields.io/badge/Detector-YOLO26s-orange" alt="YOLO26s detector">
   <img src="https://img.shields.io/badge/Inference-TensorRT-76B900" alt="TensorRT inference">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT licence"></a>
   <img src="https://img.shields.io/badge/Status-research%20prototype-yellow" alt="Research prototype">
 </p>
 
@@ -318,8 +319,13 @@ Also pending: Pixhawk firmware check, a 19 V boost supply for the Jetson (a step
 payload and hover margin, DGCA rules and an RC kill switch.
 
 ## Licence
-No licence has been chosen yet, so all rights are reserved. The detector uses
-[Ultralytics YOLO](https://github.com/ultralytics/ultralytics) (AGPL-3.0), and the training datasets have their own
-terms.
+[MIT](LICENSE) for the code in this repository. Other parts keep their own terms:
+
+| Part | Terms |
+| --- | --- |
+| [Ultralytics YOLO](https://github.com/ultralytics/ultralytics), installed separately for the detector | AGPL-3.0 |
+| Fonts in `web/fonts/` | SIL Open Font License 1.1 |
+| Test photo `models/check.jpg`, from [BLM drone training](https://commons.wikimedia.org/wiki/File:BLM_drone_training_%2834216006294%29.webm) | Public domain |
+| Training datasets, not included | Set by their publishers |
 
 Created by [Rahul Sharma](https://github.com/rahulsiiitm), IIIT Manipur.
